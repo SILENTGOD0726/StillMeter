@@ -1,0 +1,8 @@
+/build/
+/target/
+*.exe
+*.csv
+*.zip
+*.pdb
+*.log
+SHA256SUMS.txt

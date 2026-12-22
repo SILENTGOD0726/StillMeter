@@ -1,0 +1,231 @@
+use std::ptr::null_mut;
+use windows_sys::{
+    core::w,
+    Win32::{
+        Foundation::RECT,
+        Graphics::{Gdi::*, GdiPlus::*},
+    },
+};
+pub struct Canvas {
+    h: HDC,
+    g: *mut GpGraphics,
+    s: f32,
+}
+pub const INK: u32 = 0x18202c;
+pub const MUTE: u32 = 0x656f80;
+pub const BLUE: u32 = 0x146df4;
+pub const WHITE: u32 = 0xffffff;
+pub const LINE: u32 = 0xe5e9ee;
+pub const PALETTE: [u32; 5] = [BLUE, 0x8260d5, 0xe28227, 0x008e86, 0xda536a];
+impl Canvas {
+    pub unsafe fn new(h: HDC, s: f32) -> Self {
+        let mut g = null_mut();
+        GdipCreateFromHDC(h, &mut g);
+        GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+        SetBkMode(h, TRANSPARENT as i32);
+        Self { h, g, s }
+    }
+    fn p(&self, x: f32, y: f32) -> PointF {
+        PointF {
+            X: x * self.s,
+            Y: y * self.s,
+        }
+    }
+    pub fn rect(&self, x: f32, y: f32, w: f32, h: f32, r: f32, color: u32) {
+        unsafe {
+            let mut brush = null_mut();
+            GdipCreateSolidFill(0xff000000 | color, &mut brush);
+            let s = self.s;
+            if r == 0. {
+                GdipFillRectangle(self.g, brush.cast(), x * s, y * s, w * s, h * s);
+            } else {
+                let mut path = null_mut();
+                GdipCreatePath(FillModeWinding, &mut path);
+                let d = 2. * r;
+                for (a, b, angle) in [
+                    (x, y, 180.),
+                    (x + w - d, y, 270.),
+                    (x + w - d, y + h - d, 0.),
+                    (x, y + h - d, 90.),
+                ] {
+                    GdipAddPathArc(path, a * s, b * s, d * s, d * s, angle, 90.);
+                }
+                GdipClosePathFigure(path);
+                GdipFillPath(self.g, brush.cast(), path);
+                GdipDeletePath(path);
+            }
+            GdipDeleteBrush(brush.cast());
+        }
+    }
+    pub fn dot(&self, x: f32, y: f32, r: f32, c: u32) {
+        unsafe {
+            let mut b = null_mut();
+            GdipCreateSolidFill(c | 0xff000000, &mut b);
+            let s = self.s;
+            GdipFillEllipse(
+                self.g,
+                b.cast(),
+                (x - r) * s,
+                (y - r) * s,
+                2. * r * s,
+                2. * r * s,
+            );
+            GdipDeleteBrush(b.cast());
+        }
+    }
+    pub fn line(&self, x: f32, y: f32, u: f32, v: f32, t: f32, color: u32) {
+        self.plot(&[(x, y), (u, v)], t, color, None)
+    }
+    pub fn plot(&self, points: &[(f32, f32)], width: f32, c: u32, fill: Option<(f32, f32)>) {
+        unsafe {
+            if points.len() < 2 {
+                return;
+            }
+            let mut pts: Vec<_> = points.iter().map(|&(x, y)| self.p(x, y)).collect();
+            let count = pts.len() as i32;
+            if let Some((top, bottom)) = fill {
+                let mut grad = null_mut();
+                GdipCreateLineBrush(
+                    &self.p(0., top),
+                    &self.p(0., bottom + 1.),
+                    0x60000000 | c,
+                    0x06000000 | c,
+                    WrapModeTileFlipY,
+                    &mut grad,
+                );
+                pts.push(self.p(points.last().unwrap().0, bottom));
+                pts.push(self.p(points[0].0, bottom));
+                GdipFillPolygon(
+                    self.g,
+                    grad.cast(),
+                    pts.as_ptr(),
+                    count + 2,
+                    FillModeWinding,
+                );
+                GdipDeleteBrush(grad.cast());
+            }
+            let mut pen = null_mut();
+            GdipCreatePen1(0xff000000 | c, width * self.s, UnitPixel, &mut pen);
+            GdipSetPenLineJoin(pen, LineJoinRound);
+            GdipSetPenStartCap(pen, LineCapRound);
+            GdipSetPenEndCap(pen, LineCapRound);
+            GdipDrawLines(self.g, pen, pts.as_ptr(), count);
+            GdipDeletePen(pen);
+        }
+    }
+    pub fn text(
+        &self,
+        x: f32,
+        y: f32,
+        w: f32,
+        sz: f32,
+        bold: bool,
+        c: u32,
+        t: &str,
+        align: u32,
+    ) -> f32 {
+        unsafe {
+            if t.is_empty() {
+                return 0.;
+            }
+            let s = self.s;
+            let face = if t.is_ascii() {
+                if bold {
+                    w!("Segoe UI Semibold")
+                } else {
+                    w!("Segoe UI")
+                }
+            } else {
+                w!("Microsoft YaHei UI")
+            };
+            let font = CreateFontW(
+                -(sz * s).round() as i32,
+                0,
+                0,
+                0,
+                if bold { 600 } else { 400 },
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                5,
+                0,
+                face,
+            );
+            let prev = SelectObject(self.h, font);
+            SetTextColor(self.h, c.swap_bytes() >> 8);
+            let chars: Vec<_> = t.encode_utf16().chain([0]).collect();
+            let mut bounds = RECT {
+                left: (x * s).round() as i32,
+                right: ((x + w) * s).round() as i32,
+                top: ((y - sz) * s).round() as i32,
+                bottom: ((y + sz) * s).round() as i32,
+            };
+            let mut size = std::mem::zeroed();
+            GetTextExtentPoint32W(self.h, chars.as_ptr(), (chars.len() - 1) as i32, &mut size);
+            DrawTextW(
+                self.h,
+                chars.as_ptr(),
+                (chars.len() - 1) as i32,
+                &mut bounds,
+                DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER | DT_END_ELLIPSIS | align,
+            );
+            SelectObject(self.h, prev);
+            DeleteObject(font);
+            size.cx as f32 / s
+        }
+    }
+    pub fn label(&self, x: f32, y: f32, w: f32, size: f32, c: u32, t: &str) {
+        self.text(x, y, w, size, false, c, t, 0);
+    }
+    pub fn center(&self, x: f32, y: f32, w: f32, size: f32, c: u32, t: &str) {
+        self.text(x, y, w, size, false, c, t, DT_CENTER);
+    }
+    pub fn right(&self, x: f32, y: f32, w: f32, size: f32, c: u32, t: &str) {
+        self.text(x, y, w, size, false, c, t, DT_RIGHT);
+    }
+    pub fn shade(&self) {
+        unsafe {
+            let mut b = null_mut();
+            GdipCreateSolidFill(0x50101b29, &mut b);
+            GdipFillRectangle(self.g, b.cast(), 0., 0., 850. * self.s, 510. * self.s);
+            GdipDeleteBrush(b.cast());
+        }
+    }
+    pub fn logo(&self, x: f32, y: f32, size: f32) {
+        use windows_sys::Win32::{
+            System::LibraryLoader::GetModuleHandleW, UI::WindowsAndMessaging::*,
+        };
+        unsafe {
+            let px = (size * self.s).round() as i32;
+            let icon = LoadImageW(
+                GetModuleHandleW(std::ptr::null()),
+                1 as _,
+                IMAGE_ICON,
+                px,
+                px,
+                LR_SHARED,
+            );
+            DrawIconEx(
+                self.h,
+                (x * self.s) as i32,
+                (y * self.s) as i32,
+                icon,
+                px,
+                px,
+                0,
+                null_mut(),
+                DI_NORMAL,
+            );
+        }
+    }
+}
+impl Drop for Canvas {
+    fn drop(&mut self) {
+        unsafe {
+            GdipDeleteGraphics(self.g);
+        }
+    }
+}

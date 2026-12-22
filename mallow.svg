@@ -1,0 +1,125 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 512 512" fill="none" stroke-linejoin="round" stroke-linecap="round">
+<title>StillMeter — 春晓</title>
+<desc>Ink and jade chibi qilin with a blue and mint performance chart.</desc>
+<defs>
+ <linearGradient id="locks" x1=".5" y1="0" x2=".5" y2="1">
+  <stop stop-color="#13252b"/><stop offset=".35" stop-color="#21363d"/><stop offset=".7" stop-color="#404852"/><stop offset="1" stop-color="#666572"/>
+ </linearGradient>
+ <linearGradient id="cascade" x1=".25" y1=".05" x2=".65" y2="1"><stop stop-color="#1a2b31"/><stop offset=".53" stop-color="#22434f"/><stop offset="1" stop-color="#398198"/></linearGradient>
+ <linearGradient id="horn" x1=".45" y1="0" x2=".56" y2="1"><stop stop-color="#211522"/><stop offset=".38" stop-color="#501c2b"/><stop offset=".75" stop-color="#ad3831"/><stop offset="1" stop-color="#df5542"/></linearGradient>
+ <linearGradient id="tips" x1=".4" y1="0" x2=".5" y2="1"><stop stop-color="#382d3b"/><stop offset=".54" stop-color="#7e3640"/><stop offset="1" stop-color="#df4046"/></linearGradient>
+ <linearGradient id="skin" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#ffded6"/><stop offset=".58" stop-color="#fff9ee"/><stop offset="1" stop-color="#fff0e4"/></linearGradient>
+ <linearGradient id="eyes" x1=".5" y1="0" x2=".5" y2="1"><stop stop-color="#577d75"/><stop offset=".35" stop-color="#9dceb6"/><stop offset=".71" stop-color="#c9efd4"/><stop offset="1" stop-color="#f8f8cf"/></linearGradient>
+ <linearGradient id="metal" x1="0" y1="0" x2=".4" y2="1"><stop stop-color="#ffefbe"/><stop offset="1" stop-color="#aa885c"/></linearGradient>
+ <linearGradient id="screen" x1=".1" y1="0" x2=".84" y2="1"><stop stop-color="#214764"/><stop offset=".48" stop-color="#102941"/><stop offset="1" stop-color="#0d2038"/></linearGradient>
+ <linearGradient id="glow" x1="0" y1=".73" x2="1" y2=".24"><stop stop-color="#48abff"/><stop offset=".58" stop-color="#40e8dc"/><stop offset="1" stop-color="#bfffab"/></linearGradient>
+ <linearGradient id="fill" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#41ffc3" stop-opacity=".48"/><stop offset="1" stop-color="#23baff" stop-opacity="0"/></linearGradient>
+ <path id="knot" d="M0 -12 L5 -6 L11 -5 L7 1 L10 7 L3 7 L0 12 L-4 7 L-11 6 L-7 0 L-10 -7 L-4 -6Z" fill="url(#metal)" stroke="#211d27" stroke-width="3"/>
+ <path id="gem" d="M0 -9 L7 -1 L2 9 L-7 1Z" fill="url(#metal)" stroke="#1a1820" stroke-width="2.8"/>
+ <path id="shimmer" d="M0 -33 Q3 -6 17 0 Q3 3 0 33 Q-3 4 -17 0 Q-4 -5 0 -33Z" fill="#ffe465" stroke="#fffcef" stroke-width="2"/>
+ <g id="antler">
+  <path d="M121 158 L101 124 L106 108 L84 91 L69 98 L54 80 L65 70 L76 77 L94 68 L115 64 Q115 55 106 44 L92 30 L102 23 L118 34 L113 19 L126 15 Q151 50 139 86 L119 91 L139 105 L148 133 Z" fill="url(#horn)" stroke="#16151e" stroke-width="5"/>
+  <path d="M123 25 Q144 53 133 81 L112 88 L128 106 L119 118 L136 106 L119 91 L139 85 Q149 52 123 25" fill="#1e141f" opacity=".6"/>
+  <path d="M68 77 L75 83 L94 74 L105 72 M91 94 L113 108 L111 120 L120 137" stroke="#e16d50" stroke-width="2.2" opacity=".85"/>
+  <use xlink:href="#knot" transform="translate(86 88) rotate(-22) scale(.8)"/>
+  <use xlink:href="#gem" transform="translate(114 121) rotate(20) scale(.8)"/>
+ </g>
+ <g id="iris">
+  <path d="M133 288 Q161 276 195 286 Q207 296 199 323 Q176 344 145 329 Q129 320 133 288Z" fill="#fffdf9"/>
+  <path d="M139 290 Q166 282 194 288 Q200 302 194 322 Q185 335 163 333 Q141 331 139 311 Q137 301 139 290Z" fill="url(#eyes)" stroke="#3f5250" stroke-width="3"/>
+  <path d="M139 306 Q148 295 165 298 Q184 297 196 303 L193 288 L143 287Z" fill="#62967d" opacity=".56"/>
+  <path d="M166 290 L172 304 L166 315 L161 303Z" fill="#7eaf91" opacity=".6"/>
+  <path d="M143 316 Q160 328 191 318 Q182 332 163 331 Q151 329 143 316" fill="#f2f9ce"/>
+  <path d="M161 303 Q164 294 175 297 Q186 297 187 306 Q184 312 174 312 Q165 312 161 303" fill="#fffefa"/>
+  <path d="M149 296 L152 302 L149 307 L146 302Z" fill="#f8fff5"/>
+  <path d="M138 331 Q159 338 181 335" stroke="#613e42" stroke-width="2.1"/>
+  <path d="M115 284 L129 284 L125 276 Q139 282 153 278 Q183 273 200 288 L209 299 Q174 279 136 297 L128 311 Q127 297 115 284Z" fill="#141721" stroke="#141721" stroke-width="2.7"/>
+  <path d="M130 281 Q153 267 181 275" stroke="#8a514d" stroke-width="1.8"/>
+  <path d="M133 266 L167 258" stroke="#5a4143" stroke-width="3.5"/>
+  <ellipse cx="138" cy="346" rx="25" ry="9" fill="#ffb8af" opacity=".25"/>
+  <path d="M130 342 L126 348 M139 342 L135 349 M148 342 L144 348" stroke="#d48276" stroke-width="2.2" opacity=".72"/>
+ </g>
+ <g id="ear">
+  <path d="M83 302 Q64 301 41 320 Q46 333 87 337 L108 324Z" fill="#fff6ea" stroke="#171822" stroke-width="5"/>
+  <path d="M50 320 Q75 317 86 327" stroke="#d99984" stroke-width="3"/>
+ </g>
+ <g id="ribbon">
+  <path d="M83 308 L12 419 L28 428 L98 321Z" fill="#241f2d" stroke="#121520" stroke-width="4"/>
+  <path d="M79 318 L16 416" stroke="#b8393e" stroke-width="3"/>
+  <path d="M95 314 L44 466 L61 475 L106 323Z" fill="#181d2a" stroke="#13151c" stroke-width="4"/>
+  <path d="M94 333 L52 464" stroke="#a8333a" stroke-width="2.6"/>
+ </g>
+</defs>
+<!-- White die-cut edge around the asymmetric silhouette. -->
+<path d="M112 10 L129 7 Q158 46 147 90 L169 99 L221 82 L238 91 L254 79 L310 93 L334 83 L325 30 L338 12 L353 12 L363 20 L375 13 L392 29 L377 56 L397 70 L417 59 L436 81 L415 111 L389 116 L384 145 Q411 170 424 224 L451 252 L432 280 L455 274 L474 292 L465 315 L443 320 L464 352 L486 376 L494 426 L496 472 L469 500 L63 500 L36 492 L49 430 L27 439 L3 424 L53 341 L30 327 L28 309 L11 303 L12 287 L51 284 L39 239 L61 196 L77 151 L95 133 L90 108 L68 110 L45 86 L46 71 L64 58 L78 63 L103 56 L83 32 L96 13 Z" fill="#fff" stroke="#fff" stroke-width="5"/>
+<!-- Hair, ribbons and long silver hairpin. -->
+<path d="M88 241 Q83 313 59 384 Q49 431 47 486 L433 486 Q399 413 409 263 L299 169Z" fill="url(#cascade)" stroke="#151923" stroke-width="6"/>
+<path d="M66 485 Q144 429 139 329 Q142 412 102 485 M344 316 Q368 395 344 474 L406 472 Q366 406 387 314Z" fill="#152a36"/>
+<path d="M85 470 Q146 414 128 328 M386 441 Q362 386 376 326" stroke="#65a2a3" stroke-width="3" opacity=".6"/>
+<use xlink:href="#ribbon"/><use xlink:href="#ribbon" transform="translate(478 1) scale(-1 1)"/>
+<path d="M15 299 L426 285 L452 280 L464 295 L452 308 L422 301 L84 303Z" fill="#ece9e9" stroke="#151521" stroke-width="4"/>
+<path d="M437 288 L452 285 L457 295 L451 302Z" fill="#afb4bd"/>
+<use xlink:href="#ear"/><use xlink:href="#ear" transform="translate(478 0) scale(-1 1)"/>
+<use xlink:href="#antler"/><use xlink:href="#antler" transform="translate(478 -1) scale(-1 1)"/>
+<!-- Ivory cape and enamel collar. -->
+<path d="M144 486 L154 440 Q164 396 203 384 L212 360 L276 362 L282 385 Q320 397 335 437 L352 486Z" fill="#fff9ed" stroke="#191e25" stroke-width="5"/>
+<path d="M172 485 L193 422 L209 402 L203 453 L189 486 M291 406 L318 478 L304 485Z" fill="#c1bfc1"/>
+<path d="M196 377 L241 392 L280 375 L307 423 L268 412 L256 486 H224 L213 411 L182 426Z" fill="#293038" stroke="#181a24" stroke-width="4"/>
+<path d="M192 393 L219 412 L228 480 M287 392 L264 412 L252 482" stroke="#d9c395" stroke-width="4"/>
+<path d="M239 395 L258 412 L240 435 L221 412Z" fill="url(#metal)" stroke="#181b26" stroke-width="4"/>
+<path d="M239 402 L249 412 L240 425 L229 412Z" fill="#348c86" stroke="#2a3235" stroke-width="3"/>
+<!-- Rounded cheeks, veiled forehead and eyes. -->
+<path d="M89 226 Q112 140 244 142 Q356 145 391 216 L380 312 Q376 368 288 384 Q239 394 178 384 Q102 368 96 316Z" fill="url(#skin)" stroke="#181824" stroke-width="6"/>
+<path d="M93 254 L151 253 L191 213 Q205 280 254 306 L251 290 L263 296 Q296 265 298 225 Q318 256 382 308 L390 218 L339 150 L130 157Z" fill="#f5cebf"/>
+<use xlink:href="#iris"/><use xlink:href="#iris" transform="translate(478 0) scale(-1 1)"/>
+<path d="M237 343 Q240 341 242 343" stroke="#dc9a86" stroke-width="2.1"/>
+<path d="M222 360 Q229 365 239 361 Q247 365 256 359" stroke="#734944" stroke-width="2.8"/>
+<!-- Charcoal green bangs. -->
+<path d="M57 268 L45 238 Q69 206 84 169 Q106 119 166 104 L222 88 L237 100 L248 84 Q313 95 355 126 Q394 155 407 206 L428 236 L417 278 L396 305 L375 277 L338 267 Q315 248 296 213 Q297 245 268 280 L252 294 L246 283 L247 298 Q193 267 182 210 Q178 240 142 265 L102 280 L90 311Z" fill="url(#locks)" stroke="#131b23" stroke-width="5.8"/>
+<path d="M222 89 L237 100 L247 85 L278 108 L247 99 L239 108 L222 99 L191 112Z" fill="#0c161c"/>
+<path d="M211 97 L193 113 L218 105 L230 108Z" fill="#6c8284"/>
+<path d="M221 115 Q157 186 205 247 Q188 221 190 196 Q182 208 187 220 Q171 172 221 115Z" fill="#101f26"/>
+<path d="M251 110 Q297 118 332 200 M145 147 Q108 185 99 237 M337 140 Q365 171 379 212" stroke="#10202a" stroke-width="3"/>
+<path d="M189 202 Q203 255 242 280 L231 260 L251 279 L278 258 L260 284 L248 279 L247 294 Q203 261 189 202Z" fill="#95909a" opacity=".52"/>
+<path d="M195 195 Q221 206 281 193 L285 204 Q229 216 193 205Z" fill="#1c2a31" opacity=".4"/>
+<path d="M214 186 Q245 190 276 182 Q284 180 285 187 Q283 197 250 198 L219 198 Q210 197 214 186Z" fill="#acb3a1"/>
+<path d="M198 184 Q205 179 203 190 L202 198 Q195 202 195 194Z M130 171 L138 158 L139 168 L133 176Z" fill="#e0e2c9"/>
+<path d="M308 166 Q337 187 342 223 L327 203 L328 214Z" fill="#657174" opacity=".55"/>
+<!-- Temple locks and red lacquer streaks. -->
+<path d="M80 195 L54 234 L61 277 L83 317 Q90 365 143 420 L180 445 Q150 394 148 349 Q114 312 116 262 L136 210 L100 247Z" fill="url(#tips)" stroke="#171b23" stroke-width="5"/>
+<path d="M73 216 L52 236 L63 279 L85 304 L98 340 L131 371 L149 377 L142 349 Q112 311 116 261 L136 209 L100 246 L91 233Z" fill="url(#locks)"/>
+<path d="M72 211 L56 242 L79 275 L76 253 L89 260 L91 289 L81 286 L61 273Z M88 312 Q109 342 147 347 L151 373 Q110 350 88 312Z" fill="#d52e3c"/>
+<path d="M92 323 Q100 370 162 426 L143 421 Q107 393 92 323Z" fill="#401d2b"/>
+<path d="M120 227 L108 273 Q111 310 147 349 L154 366 Q121 351 107 335 L127 359 Q93 349 83 301 L78 267" fill="url(#locks)" stroke="#1a1c27" stroke-width="4"/>
+<path d="M94 315 Q110 337 146 346 L151 363 Q113 349 94 315Z" fill="#e64044"/>
+<path d="M351 213 Q383 248 387 204 L422 237 L413 279 L396 309 Q381 391 310 431 Q332 397 334 352 Q369 310 357 259Z" fill="url(#tips)" stroke="#171b23" stroke-width="5"/>
+<path d="M386 210 L423 236 L415 276 L395 297Z" fill="#24333e"/>
+<path d="M415 240 L403 274 L394 280 L397 259Z" fill="#b82e38"/>
+<path d="M357 228 Q365 268 362 291 Q361 313 326 352 L320 365 Q353 349 368 335 L348 357 Q397 334 394 268" fill="url(#locks)" stroke="#1a1c27" stroke-width="4"/>
+<path d="M384 314 Q363 338 330 345 L323 362 Q369 345 384 314Z" fill="#e03841"/>
+<path d="M393 308 Q382 378 320 425 Q381 390 393 308Z" fill="#221823"/>
+<g fill="#161520" stroke="#10151b" stroke-width="3">
+ <path d="M81 272 L100 269 L104 305 L86 308Z"/><path d="M375 270 L394 274 L389 305 L371 303Z"/>
+ <path d="M78 172 L109 131 L131 134 L89 182Z M350 131 L379 134 L401 172 L385 180Z"/>
+</g>
+<use xlink:href="#gem" transform="translate(93 288) rotate(-14) scale(.85)"/><use xlink:href="#gem" transform="translate(383 287) rotate(14) scale(.85)"/>
+<use xlink:href="#knot" transform="translate(93 165) rotate(30) scale(.75)"/><use xlink:href="#knot" transform="translate(109 145) rotate(30) scale(.67)"/>
+<use xlink:href="#knot" transform="translate(384 165) rotate(-30) scale(.75)"/><use xlink:href="#knot" transform="translate(369 146) rotate(-30) scale(.67)"/>
+<use xlink:href="#shimmer" transform="translate(54 186) scale(.94)"/>
+<use xlink:href="#shimmer" transform="translate(105 229) scale(.57)"/>
+<use xlink:href="#shimmer" transform="translate(425 184) scale(.84)"/>
+<!-- Gloved hand supporting the display. -->
+<path d="M244 486 L221 453 L256 425 L315 451 L323 489Z" fill="#faf4e6" stroke="#191d26" stroke-width="5"/>
+<path d="M219 458 Q210 446 219 435 L236 426 Q230 409 245 405 L269 405 L297 422 L333 419 L348 451 L306 480 L276 467 L256 469 Q245 478 238 467 Q224 473 219 458Z" fill="#292930" stroke="#16171d" stroke-width="5"/>
+<path d="M222 437 L251 426 L266 427 M226 450 L257 440 L268 441 M237 463 L261 453 L271 454 M243 412 L268 413" stroke="#626066" stroke-width="2.7"/>
+<path d="M277 416 L292 430 L302 456 L291 473" stroke="#ecce8c" stroke-width="5"/>
+<!-- Compact performance badge. -->
+<g id="meter">
+ <rect x="306" y="349" width="190" height="147" rx="44" fill="url(#screen)" stroke="#fff" stroke-width="12"/>
+ <rect x="309" y="352" width="184" height="141" rx="41" stroke="#142133" stroke-width="5"/>
+ <path d="M333 390H467 M331 424H474 M335 458H467 M364 373V475 M401 373V475 M438 373V475" stroke="#b7efee" stroke-width="2" opacity=".16"/>
+ <path d="M332 439 L356 439 L380 403 L408 449 L437 390 L466 390 V473 L332 473Z" fill="url(#fill)"/>
+ <path d="M332 439 L356 439 L380 403 L408 449 L437 390 L466 390" stroke="url(#glow)" stroke-width="14"/>
+ <circle cx="464" cy="390" r="10" fill="#bcffad"/>
+</g>
+</svg>
