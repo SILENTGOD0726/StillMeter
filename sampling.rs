@@ -34,6 +34,7 @@ impl Settings {
             .filter(|x| (100..=60000).contains(x))
     }
     pub fn hit(&self, x: i32, y: i32) -> usize {
+        let (x, y) = (x - 75, y - 65);
         match (x, y) {
             (263..=588, 153..=200) => 20,
             (263..=588, 212..=254) => 27,
@@ -88,61 +89,62 @@ impl Settings {
     }
     pub fn draw(&self, c: &Canvas) {
         c.shade();
-        c.rect(236., 111., 378., 288., 18., WHITE);
-        c.text(262., 141., 265., 18., true, INK, "采样设置", 0);
-        c.label(263., 180., 210., 14., INK, "自定义采样间隔");
+
+        c.rect(311., 176., 378., 288., 18., WHITE);
+        c.text(337., 206., 265., 18., true, INK, "采样设置", 0);
+        c.label(338., 245., 210., 14., INK, "自定义采样间隔");
         c.rect(
-            546.,
-            168.,
+            621.,
+            233.,
             40.,
             23.,
             11.5,
-            if self.custom { BLUE } else { 0xcad0d9 },
+            if self.custom { BLUE } else { 0xb4c3bc },
         );
-        c.dot(if self.custom { 574.5 } else { 557.5 }, 179.5, 9., WHITE);
+        c.dot(if self.custom { 649.5 } else { 632.5 }, 244.5, 9., WHITE);
         c.rect(
-            262.,
-            211.,
+            337.,
+            276.,
             325.,
             42.,
             9.,
             if self.custom { BLUE } else { LINE },
         );
-        c.rect(263.5, 212.5, 322., 39., 8., WHITE);
+        c.rect(338.5, 277.5, 322., 39., 8., WHITE);
         let input = if self.custom {
             self.text.as_str()
         } else {
             "1000"
         };
         if self.custom && self.replace {
-            c.rect(275., 219., input.len() as f32 * 10. + 4., 25., 3., 0xd5e7ff);
+            c.rect(350., 284., input.len() as f32 * 10. + 4., 25., 3., 0xc9ede2);
         }
-        c.text(278., 231., 121., 17., true, INK, input, 0);
+        c.text(353., 296., 121., 17., true, INK, input, 0);
         let hz = match self.interval() {
             Some(v) => format!("毫秒    ·    {:.2} Hz", 1000. / v as f64),
             None => "毫秒".into(),
         };
-        c.right(388., 232., 184., 13., MUTE, &hz);
+        c.right(463., 297., 184., 13., MUTE, &hz);
         for (j, &ms) in PRESETS.iter().enumerate() {
-            let x = 263. + 81. * j as f32;
+            let x = 338. + 81. * j as f32;
             c.rect(
                 x,
-                264.,
+                329.,
                 77.,
                 31.,
                 7.,
                 if self.interval() == Some(ms) {
-                    0xe0edff
+                    0xdaf1e9
                 } else {
-                    0xf0f3f7
+                    0xeff4f1
                 },
             );
-            c.center(x, 279., 77., 13., INK, &display(ms));
+            c.center(x, 344., 77., 13., INK, &display(ms));
         }
         let invalid = self.interval().is_none();
         c.label(
-            263.,
-            316.,
+            338.,
+            381.,
             337.,
             12.,
             if invalid { 0xca3646 } else { MUTE },
@@ -154,16 +156,16 @@ impl Settings {
                 "默认每秒采集一次。开启后可输入毫秒数。"
             },
         );
-        c.center(390., 358., 83., 14., MUTE, "取消");
+        c.center(465., 423., 83., 14., MUTE, "取消");
         c.rect(
-            482.,
-            339.,
+            557.,
+            404.,
             105.,
             38.,
             10.,
-            if invalid { 0xbfc8d3 } else { BLUE },
+            if invalid { 0xb6c9c2 } else { BLUE },
         );
-        c.center(482., 358., 105., 14., WHITE, "应用");
+        c.center(557., 423., 105., 14., WHITE, "应用");
     }
 }
 impl App {

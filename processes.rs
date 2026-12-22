@@ -21,12 +21,14 @@ use windows_sys::{
     },
 };
 
-const ROWS: usize = 6;
+const TOP: f32 = 178.;
+const HEIGHT: f32 = 352.;
+const ROW: f32 = 44.;
 #[derive(Clone, Debug)]
 pub struct Row {
     pub name: String,
     pub pid: u32,
-    born: u64,
+    pub born: u64,
     cpu: u64,
     read: u64,
     write: u64,
@@ -35,14 +37,15 @@ pub struct Row {
 }
 #[derive(Clone)]
 pub struct Closed {
-    row: Row,
+    pub row: Row,
     pub path: PathBuf,
 }
 pub struct Panel {
     rows: Vec<Row>,
     last: Instant,
     pub sort: usize,
-    pub page: usize,
+    pub scroll: crate::scroll::Scroll,
+    pub selection: Option<(u32, u64)>,
     pub closed: bool,
     pub apps: bool,
     pub error: bool,
@@ -143,7 +146,8 @@ impl Panel {
             rows: Vec::new(),
             last: Instant::now(),
             sort,
-            page: 0,
+            scroll: Default::default(),
+            selection: None,
             closed: false,
             apps: false,
             error: false,
@@ -182,93 +186,120 @@ impl Panel {
                 .total_cmp(&a.values[i].max(-1.))
                 .then(a.pid.cmp(&b.pid))
         });
-        self.page = self.page.min(self.pages() - 1);
+        self.layout();
     }
-    pub fn pages(&self) -> usize {
-        self.rows
-            .iter()
-            .filter(|r| !self.apps || r.window)
-            .count()
-            .div_ceil(ROWS)
-            .max(1)
+    pub fn count(&self) -> usize {
+        self.rows.iter().filter(|r| !self.apps || r.window).count()
+    }
+    pub fn layout(&mut self) {
+        self.scroll.layout(
+            TOP,
+            HEIGHT,
+            if self.closed {
+                0.
+            } else {
+                self.count() as f32 * ROW
+            },
+        );
     }
     pub fn pick(&self, j: usize) -> Option<Row> {
         self.rows
             .iter()
             .filter(|r| !self.apps || r.window)
-            .nth(j + ROWS * self.page)
+            .nth(j)
             .cloned()
     }
+    pub fn index(&self, y: i32) -> usize {
+        ((y as f32 - TOP + self.scroll.pos) / ROW).floor().max(0.) as usize
+    }
     pub fn hit(&self, x: i32, y: i32) -> usize {
+        if self.scroll.hit(x, y) {
+            return crate::view::BAR;
+        }
         match (x, y) {
-            (24..=133, 73..=107) => 40,
-            (139..=246, 73..=107) => 41,
-            (251..=358, 73..=107) => 42,
-            (600..=719, 73..=107) => 43,
-            (726..=830, 73..=107) => 44,
-            (264..=723, 114..=149) if !self.closed => 45 + (x - 264) as usize / 115,
-            (732..=827, 150..=401) => 50 + (y - 150) as usize / 42,
-            (689..=742, 406..=445) => 56,
-            (772..=827, 406..=445) => 57,
+            (267..=566, 91..=130) => 40 + ((x - 267) / 100) as usize,
+            (717..=839, 91..=130) => 43,
+            (841..=965, 91..=130) => 44,
+            (475..=882, 140..=177) if !self.closed => 45 + ((x - 475) / 102) as usize,
+            (266..=960, 178..=529) => {
+                let j = self.index(y);
+                if x >= 888 {
+                    20000 + j
+                } else {
+                    10000 + j
+                }
+            }
             _ => NONE,
         }
     }
     pub fn draw(&self, c: &Canvas, closed: &[Closed], hover: usize) {
-        c.rect(0., 57., 850., 391., 0., WHITE);
-        c.rect(24., 73., 334., 34., 9., 0xeff2f6);
+        c.rect(267., 91., 300., 39., 12., 0xe7eeea);
         for (j, title) in ["全部进程", "窗口程序", "关闭记录"].iter().enumerate() {
-            let x = 26. + j as f32 * 111.;
+            let x = 267. + j as f32 * 100.;
             let active = if self.closed {
                 j == 2
             } else {
                 j == self.apps as usize
             };
             if active {
-                c.rect(x, 75., 108., 30., 7., WHITE);
+                c.rect(x + 3., 94., 94., 33., 9., WHITE);
             }
-            c.center(
+            c.text(
                 x,
-                90.,
-                108.,
-                13.,
+                110.,
+                100.,
+                14.,
+                active,
                 if active || hover == j + 40 {
                     BLUE
                 } else {
                     MUTE
                 },
                 title,
+                1,
             );
         }
-        c.center(600., 90., 119., 13., BLUE, "资源监视器");
-        c.center(726., 90., 104., 13., BLUE, "任务管理器");
+        for (id, x, t) in [(43, 718., "资源监视器"), (44, 839., "任务管理器")] {
+            if hover == id {
+                c.rect(x, 91., 120., 39., 10., 0xe3f0ea);
+            }
+            c.center(x, 110., 120., 13., BLUE, t);
+        }
         c.label(
-            31.,
-            131.,
-            230.,
-            12.,
+            281.,
+            158.,
+            192.,
+            13.,
             MUTE,
             if self.closed {
-                "本次请求关闭的程序"
+                "关闭请求"
             } else {
                 "进程名称  /  PID"
             },
         );
+        let columns = ["CPU", "内存", "读取", "写入"];
         if !self.closed {
-            for (i, k) in ["CPU", "内存", "读取", "写入"].iter().enumerate() {
+            for (i, k) in columns.iter().enumerate() {
                 c.right(
-                    264. + i as f32 * 115.,
-                    131.,
-                    104.,
+                    475. + i as f32 * 102.,
+                    158.,
+                    92.,
                     13.,
-                    if self.sort == i { BLUE } else { MUTE },
+                    if self.sort == i || hover == 45 + i {
+                        BLUE
+                    } else {
+                        MUTE
+                    },
                     &format!("{k}{}", if self.sort == i { " ↓" } else { "" }),
                 );
             }
         }
-        c.center(739., 131., 80., 12., MUTE, "操作");
-        for j in 0..ROWS {
-            let y = 150. + j as f32 * 42.;
-            c.rect(26., y, 798., 1., 0., LINE);
+        c.center(885., 158., 70., 13., MUTE, "操作");
+        c.rect(266., 177., 694., 1., 0., LINE);
+        c.clip(265., TOP, 697., HEIGHT);
+        let start = (self.scroll.pos / ROW).floor() as usize;
+        for j in start..start + 9 {
+            let y = TOP + j as f32 * ROW - self.scroll.pos;
             let Some(row) = (if self.closed {
                 closed.get(j).map(|r| r.row.clone())
             } else {
@@ -276,13 +307,19 @@ impl Panel {
             }) else {
                 continue;
             };
-            c.text(31., y + 21., 160., 14., true, INK, &row.name, 0);
-            c.right(192., y + 21., 57., 12., MUTE, &row.pid.to_string());
+            if self.selection == Some((row.pid, row.born)) {
+                c.rect(266., y + 1., 693., 42., 8., 0xd8eee5);
+                c.rect(267., y + 10., 3., 24., 1.5, BLUE);
+            } else if hover == 10000 + j || hover == 20000 + j {
+                c.rect(266., y + 1., 693., 42., 8., 0xe7f1ed);
+            }
+            c.text(281., y + 21., 139., 14., true, INK, &row.name, 0);
+            c.right(421., y + 22., 53., 12., MUTE, &row.pid.to_string());
             if self.closed {
                 c.label(
-                    271.,
-                    y + 21.,
-                    430.,
+                    491.,
+                    y + 22.,
+                    380.,
                     12.,
                     MUTE,
                     &closed[j].path.to_string_lossy(),
@@ -294,69 +331,80 @@ impl Panel {
                         if v >= GIB {
                             format!("{:.2} GiB", v / GIB)
                         } else {
-                            format!("{:.1} MiB", v / MIB)
+                            format!("{:.0} MiB", v / MIB)
                         }
                     } else {
                         compact(i, v)
                     };
                     c.right(
-                        264. + i as f32 * 115.,
-                        y + 21.,
-                        104.,
-                        13.,
+                        475. + i as f32 * 102.,
+                        y + 22.,
+                        92.,
+                        13.5,
                         if self.sort == i { BLUE } else { INK },
                         &t,
                     );
                 }
             }
             if row.window {
-                if hover == 50 + j {
-                    c.rect(744., y + 6., 70., 30., 8., 0xf0f4fa);
+                if hover == 20000 + j {
+                    c.rect(
+                        892.,
+                        y + 7.,
+                        56.,
+                        30.,
+                        8.,
+                        if self.closed { 0xcde8dc } else { 0xfbe5df },
+                    );
                 }
                 c.center(
-                    739.,
+                    885.,
                     y + 21.,
-                    80.,
+                    70.,
                     13.,
-                    if self.closed { BLUE } else { 0xbc3848 },
+                    if self.closed { BLUE } else { 0xa83f36 },
                     if self.closed { "重开" } else { "关闭" },
                 );
             } else {
-                c.center(739., y + 21., 80., 12., MUTE, "—");
+                c.center(885., y + 21., 70., 13., 0x9eada7, "—");
             }
+            c.rect(279., y + 43., 662., 0.7, 0., LINE);
         }
+        c.unclip();
+        self.scroll.draw(c, hover == crate::view::BAR);
         if self.error {
             c.center(
-                25.,
-                248.,
-                800.,
+                265.,
+                329.,
+                690.,
                 15.,
                 MUTE,
-                "无法读取进程，请使用右上角的系统工具。",
+                "进程快照不可用。可打开右上角的任务管理器查看。",
             );
         } else if self.closed && closed.is_empty() {
-            c.center(25., 248., 800., 15., MUTE, "本次还没有请求关闭过窗口程序");
-        }
-        let note = if self.closed {
-            "仅保留最近 6 次请求。重开不会恢复原来的命令行参数。"
-        } else {
-            "每 2 秒更新 · 内存为工作集，读写包含文件、网络和设备 I/O"
-        };
-        c.label(31., 424., 636., 12., MUTE, note);
-        if !self.closed {
-            c.center(681., 424., 42., 17., BLUE, "‹");
             c.center(
-                715.,
-                424.,
-                72.,
-                12.,
+                265.,
+                329.,
+                690.,
+                16.,
                 MUTE,
-                &format!("{} / {}", self.page + 1, self.pages()),
+                "尚未请求关闭程序。关闭记录只保留在本次会话。",
             );
-            c.center(777., 424., 42., 17., BLUE, "›");
+        } else if !self.closed && self.count() == 0 {
+            c.center(265., 329., 690., 15., MUTE, "当前筛选下没有程序");
         }
+        let msg = if self.closed {
+            "只记录最近 6 次请求。重开时不恢复命令行参数。".to_owned()
+        } else {
+            format!(
+                "{} 个进程    ·    每 2 秒更新    ·    内存为工作集，读写含文件、网络和设备 I/O",
+                self.count()
+            )
+        };
+        c.label(272., 552., 688., 12., MUTE, &msg);
     }
 }
+
 fn path(row: &Row) -> Option<PathBuf> {
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, row.pid);

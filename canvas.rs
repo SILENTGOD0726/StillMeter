@@ -8,15 +8,15 @@ use windows_sys::{
 };
 pub struct Canvas {
     h: HDC,
-    g: *mut GpGraphics,
-    s: f32,
+    pub g: *mut GpGraphics,
+    pub s: f32,
 }
-pub const INK: u32 = 0x18202c;
-pub const MUTE: u32 = 0x656f80;
-pub const BLUE: u32 = 0x146df4;
+pub const INK: u32 = 0x152f2b;
+pub const MUTE: u32 = 0x61746e;
+pub const BLUE: u32 = 0x087561;
 pub const WHITE: u32 = 0xffffff;
-pub const LINE: u32 = 0xe5e9ee;
-pub const PALETTE: [u32; 5] = [BLUE, 0x8260d5, 0xe28227, 0x008e86, 0xda536a];
+pub const LINE: u32 = 0xdfe7e3;
+pub const PALETTE: [u32; 5] = [BLUE, 0x267a85, 0xad672b, 0x356d9b, 0xb34d45];
 impl Canvas {
     pub unsafe fn new(h: HDC, s: f32) -> Self {
         let mut g = null_mut();
@@ -189,9 +189,44 @@ impl Canvas {
     pub fn shade(&self) {
         unsafe {
             let mut b = null_mut();
-            GdipCreateSolidFill(0x50101b29, &mut b);
-            GdipFillRectangle(self.g, b.cast(), 0., 0., 850. * self.s, 510. * self.s);
+            GdipCreateSolidFill(0x8010211f, &mut b);
+            GdipFillRectangle(self.g, b.cast(), 0., 0., 1000. * self.s, 640. * self.s);
             GdipDeleteBrush(b.cast());
+        }
+    }
+    pub fn clip(&self, x: f32, y: f32, w: f32, h: f32) {
+        unsafe {
+            let s = self.s;
+            IntersectClipRect(
+                self.h,
+                (x * s) as i32,
+                (y * s) as i32,
+                ((x + w) * s) as i32,
+                ((y + h) * s) as i32,
+            );
+            GdipSetClipRect(self.g, x * s, y * s, w * s, h * s, CombineModeReplace);
+        }
+    }
+    pub fn unclip(&self) {
+        unsafe {
+            SelectClipRgn(self.h, null_mut());
+            GdipResetClip(self.g);
+        }
+    }
+    pub fn ring(&self, x: f32, y: f32, r: f32, t: f32, col: u32) {
+        unsafe {
+            let mut pen = null_mut();
+            let s = self.s;
+            GdipCreatePen1(0xff000000 | col, t * s, UnitPixel, &mut pen);
+            GdipDrawEllipse(
+                self.g,
+                pen,
+                (x - r) * s,
+                (y - r) * s,
+                r * 2. * s,
+                r * 2. * s,
+            );
+            GdipDeletePen(pen);
         }
     }
     pub fn logo(&self, x: f32, y: f32, size: f32) {

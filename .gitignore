@@ -6,3 +6,6 @@
 *.pdb
 *.log
 SHA256SUMS.txt
+
+/.taste-skill/
+/dist/

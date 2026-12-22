@@ -1,6 +1,6 @@
 use std::{env, path::PathBuf, process::Command};
 fn main() {
-    for file in ["app.rc", "mallow.ico", "app.manifest"] {
+    for file in ["app.rc", "kirin.ico", "app.manifest"] {
         println!("cargo:rerun-if-changed={file}");
     }
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
@@ -8,7 +8,8 @@ fn main() {
     let obj = out.join(if gnu { "app.o" } else { "app.res" });
     let status = if gnu {
         Command::new("windres")
-            .args(["app.rc", "-O", "coff", "-o"])
+            // The .rc has no macros. Avoid invoking a GCC preprocessor from a path with spaces.
+            .args(["--preprocessor=type", "app.rc", "-O", "coff", "-o"])
             .arg(&obj)
             .status()
     } else {

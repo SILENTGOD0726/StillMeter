@@ -1,82 +1,90 @@
-<img src="mallow.png" width="86" align="right" alt="庄方宜和性能曲线">
+<img align="right" src="kirin.png" width="106" alt="庄方宜手持性能曲线屏的非官方重绘">
 
 # StillMeter
 
-Windows 上的轻量性能监视器。双击一个 EXE，就能看见 CPU、内存、磁盘和网络的实时变化。按 **P** 找出占用高的程序，按 **M** 切换到置顶小窗，按 **Ctrl + S** 保存最近的记录。
+**Windows 离线性能监视器** · Rust 原生应用，支持安装和免安装运行。
 
-**[下载 v1.0 · Windows x64](https://github.com/SILENTGOD0726/StillMeter/releases/download/v1.0.0/StillMeter.exe)**　·　[版本说明与校验值](https://github.com/SILENTGOD0726/StillMeter/releases/tag/v1.0.0)
+看见负载尖峰，按 **P** 查哪个程序在忙。按 **H** 核对硬件，按 **Ctrl + S** 带走这段记录。无需账户、后台服务或额外运行环境。
 
-<img src="overview.png" alt="StillMeter 总览，左侧是五项指标，右侧是最近一分钟的 CPU 曲线" width="850">
+[**下载安装包**](https://github.com/SILENTGOD0726/StillMeter/releases/download/v1.1.0/StillMeter-1.1.0-Setup.exe)　[便携 ZIP](https://github.com/SILENTGOD0726/StillMeter/releases/download/v1.1.0/StillMeter-1.1.0-Windows-x64.zip)　[发布说明及 SHA-256](https://github.com/SILENTGOD0726/StillMeter/releases/tag/v1.1.0)　[构建与贡献](CONTRIBUTING.md)
 
-## 从一个尖峰查起
+![StillMeter 1.1 实时监控，左侧可同时看到多项指标，右侧展示处理器负载、均值与峰值](dashboard.png)
 
-1. 在左侧选中指标，切换 1、5 或 15 分钟视图。把鼠标停在曲线上，可以看到对应的时间和读数。平均值和峰值按当前视图中的有效 CPU 样本计算。
-2. 打开 **程序占用**，点 CPU、内存、读取或写入列，按从高到低排序。每 2 秒刷新一次。选择「窗口程序」可以过滤大部分后台进程。进程内存是工作集，可能包含共享页。读写包含文件、网络和设备 I/O，不能直接等同于物理磁盘吞吐量。
-3. 需要关闭时，核对提示里的进程名和 PID。程序只向一个可见主窗口发送正常关闭请求。对方可能要求保存，也可能缩到托盘。进程退出后可在「关闭记录」里重开，最近 6 条仅保留到本次退出。重开使用原 EXE 路径，不还原命令行参数和文档。没有主窗口的服务不提供关闭按钮。
-4. 要看单个进程的网络或 GPU 数据，可从面板右上角进入 Windows 资源监视器或任务管理器。v1.0 的内置排行覆盖 CPU、内存和 I/O。
+## 安装与第一次使用
 
-### 让它留在屏幕一角
+1. 使用 Windows 10 或 11 x64。运行 `StillMeter-1.1.0-Setup.exe`，按当前用户安装，无需管理员权限。桌面和开始菜单默认各建一个入口，可分别取消勾选。
+2. 从任一快捷方式启动。首次欢迎页点击「开始监控」，也可按回车。便携版只需解压并运行 `StillMeter.exe`，不会创建快捷方式。
+3. 默认每秒采样一次。拖动顶栏移动，拖动右下角等比缩放。位置、尺寸、迷你窗、指标、时间范围和采样偏好会保存在 `%LOCALAPPDATA%\StillMeter\settings.ini`。退出后采样停止。
+4. 在「关于与更新」手动打开 GitHub 发布页。升级前退出旧版本，再运行新版安装包。通过 Windows「已安装的应用」卸载，保留个人设置、截图和自行导出的文件。
 
-<img src="mini.png" width="354" alt="迷你窗显示 CPU、内存和网络速率">
+程序未做代码签名。可用 `Get-FileHash .\StillMeter-1.1.0-Setup.exe` 核对发布页的 `SHA256SUMS.txt`。
 
-拖动顶栏移动窗口。按 **M** 进入或退出迷你窗，**Esc** 返回总览，**空格** 暂停或继续，**1–5** 切换指标。默认不启用 GPU。开启后，迷你窗第三项切换为显卡使用率。最小化时停止绘制，基础采样继续。
+## 从尖峰定位到程序
 
-### 调整采样间隔
+| 操作 | 可以看到什么 |
+| --- | --- |
+| 数字键 1–5 | CPU、内存、磁盘、网络、GPU。可选 1 / 5 / 15 分钟，悬停读取时间和数值 |
+| **P** 程序占用 | 按 CPU、工作集、读取或写入降序排列。切换「窗口程序」过滤后台进程 |
+| **H** 硬件信息 | 设备与主板、CPU 与拓扑、显卡与专用显存、内存、Windows 版本。支持重新识别 |
+| **M** 迷你窗 | 置顶显示 CPU、内存和网络。启用 GPU 后第三项切换为显卡负载 |
+| **空格** / **Ctrl + S** | 暂停或继续采集 / 将内存中的记录导出为 CSV |
+| **F12** | 保存应用画面至 `%LOCALAPPDATA%\StillMeter\Screenshots`。分享前请检查是否含进程名等信息 |
 
-<img src="sampling.png" width="620" alt="自定义采样设置，示例为 250 毫秒，每秒 4 次">
+<img src="compact.png" width="354" alt="置顶迷你窗">
 
-点击左下角的时间，打开「自定义采样间隔」，输入 **100–60,000 毫秒**的整数，回车应用。也可以选 100、250、500 毫秒或 2 秒。关闭开关即恢复 1 秒。设置仅对本次运行有效。高频采样时，数据仍按指定间隔采集，自动重绘限制在约每秒两次。Windows 调度和硬件计数器的刷新周期会影响实际间隔。
+进程列表每 2 秒刷新。用鼠标滚轮、精确式触控板的纵向滚动或右侧滑块浏览，也支持方向键、PageUp、PageDown、Home 和 End。滚动跟随系统动效设置。进程工作集含共享页，进程 I/O 包括文件、网络和设备访问。需要分进程的网络或 GPU 信息时，可从右上角打开资源监视器或任务管理器。
 
-## 日志与离线使用
+**关闭程序前请保存工作。** 核对程序名和 PID 再确认。StillMeter 仅向可见窗口请求正常关闭，应用可能弹出保存提示或留在托盘。程序退出后，可在「关闭记录」按原路径重开，原参数和文档不会恢复。最近 6 条仅保留到本次退出。
 
-- 只在内存中循环保留最近 **3,600 条**记录。1 秒间隔约覆盖 60 分钟，100 毫秒约 6 分钟。长时间视图只画已有数据，启动初期或暂停期间会留白。退出前请及时导出。
-- 导出 UTF-8 BOM CSV，包含本地时间、CPU 和物理内存百分比、已用和总内存字节、磁盘读写与网络收发字节每秒、GPU 利用率、温度和已用显存。首个差分值、未开启或不可用的指标留空。进程名、路径和关闭记录不写入 CSV。
-- 无登录、遥测、更新检查或后台服务。无需安装 Python、Rust 或 WebView。程序没有数字签名。首次运行前可用 `Get-FileHash .\StillMeter.exe` 对照发布页的 SHA-256。
-- 面向 Windows 10/11 x64，已在 Windows 11 x64 上测试。可选 GPU 数据从系统目录的 NVIDIA NVML 读取，只支持第一块兼容显卡。开启后会加载驱动组件，可能唤醒独显，内存和功耗都会上升。
+<details>
+<summary>展开查看实时曲线、首次引导与采样设置</summary>
 
-## 资源开销
+![20 帧真实采样曲线，按一秒间隔截取应用绘图区](demo.gif)
 
-在 Windows 11 x64、16 个逻辑处理器上测得。发布版主窗打开，GPU 和进程面板关闭，预热 5 秒后每档监测约 25 秒。每档取 25 个内存样本，CPU 按进程消耗的 CPU 时间除以墙钟时间和逻辑处理器数计算。
+![首次启动与快捷键说明](first-run.png)
 
-| 采样间隔 | 平均 CPU（整机） | 平均专用工作集 | 平均总工作集 | 平均专用提交量 |
+![250 毫秒自定义采样](interval.png)
+
+</details>
+
+## 采样、隐私与资源占用
+
+左下角「采样间隔」支持 100–60,000 毫秒整数。关闭自定义开关恢复 1 秒。高频采样时自动重绘限制为约每秒两次，实际采样间隔受系统调度影响。最小化后继续采集并停止绘制。
+
+最近 **3,600 条**样本只保存在内存中。默认约 60 分钟，100 毫秒时约 6 分钟。退出前按 Ctrl + S 保存。UTF-8 BOM CSV 包含本地时间、CPU 和内存百分比、已用及总内存字节、磁盘读写与网络收发字节每秒、GPU 使用率、温度和已用显存。进程名、文件路径和关闭记录不写入 CSV。应用不上传记录，不自动联网检查更新。
+
+| 采样间隔 | 整机 CPU 占比 | 专用工作集 | 总工作集 | 专用提交量 |
 | --- | ---: | ---: | ---: | ---: |
-| 1 秒（默认） | 0.095% | 7.81 MiB | 26.05 MiB | 60.99 MiB |
-| 100 毫秒 | 0.353% | 8.02 MiB | 26.28 MiB | 60.97 MiB |
+| 1 秒 | 0.104% | 7.33 MiB | 20.60 MiB | 60.06 MiB |
+| 100 毫秒 | 0.190% | 7.60 MiB | 20.88 MiB | 60.29 MiB |
 
-专用工作集是该进程独占的驻留物理内存，总工作集还包含共享页。提交量反映系统承诺提供的虚拟内存。测试环境加载了第三方屏幕叠加模块，未从结果中扣除。以上是短时单机实测，不能当作其他设备或长时间运行的上限。
+在 Windows 11 x64、16 个逻辑处理器上测量 v1.1.0 发布版，主窗可见，关闭 GPU 和进程面板。预热 5 秒，分别测量 15.0 秒和 15.9 秒，内存分别取 13 和 16 次均值。专用工作集代表进程独占的驻留内存，总工作集包含共享页。短时测量不能代表其他设备和长时间运行的上限。[复测步骤](CONTRIBUTING.md)
 
-## 开发
+## 常见问题
 
-由 [SILENTGOD0726](https://github.com/SILENTGOD0726) 维护，使用 Rust 2021、windows-sys、Win32 和 GDI+，借助 OpenAI Codex 开发与测试。界面参考小窗监控工具 [TrafficMonitor](https://github.com/zhongyang219/TrafficMonitor) 的使用场景，代码独立实现。
+**为什么硬件页能看到显卡，实时 GPU 却无法开启？**
 
-- `monitor.rs` 负责 [CPU 时间差](https://learn.microsoft.com/windows/win32/api/sysinfoapi/nf-sysinfoapi-getsystemtimes)、物理内存、PDH 磁盘计数器、[活动物理网卡](https://learn.microsoft.com/windows/win32/api/netioapi/nf-netioapi-getiftable2ex)和可选 [NVML](https://docs.nvidia.com/deploy/nvml-api/group__nvmlDeviceQueries.html)。虚拟网卡不参与汇总，避免 VPN 与物理接口重复计数。
-- `processes.rs` 仅在打开面板时读取 [系统进程快照](https://learn.microsoft.com/windows/win32/api/winternl/nf-winternl-ntquerysysteminformation)，用 PID 与创建时间识别进程。依赖 x64 系统记录布局，未来系统版本可能需要适配。
-- `main.rs` 处理窗口与定时器，`canvas.rs`、`view.rs` 和 `sampling.rs` 负责绘制和交互。选项切换遵循 Windows 动画设置。
+硬件枚举用 Windows SetupAPI，实时负载、温度和显存占用依赖 NVIDIA 驱动的 NVML，目前仅读第一块兼容显卡。默认关闭，开启可能唤醒独显。驱动未报告专用显存时会提示核对途径，虚拟显示设备尤其常见。
 
-在 Windows x64 上安装 Rust stable 和对应的资源编译器。GNU 工具链需有 `windres`，MSVC 工具链需在能找到 Windows SDK `rc.exe` 的开发者命令行中运行。发布包使用 GNU 工具链构建。
+**为什么曲线有空白？**
 
-```powershell
-# GNU 构建使用 Rust 随附的链接组件，避免混用本机旧版 MinGW
-$env:RUSTFLAGS = "-C link-self-contained=yes"
-cargo test --locked
-cargo build --release --locked
-.\target\release\StillMeter.exe
-```
+CPU 和吞吐量需要相邻样本。启动、暂停和计数器不可用期间会留白，CSV 也留空。网络仅汇总活动物理网卡，避免 VPN 重复计数。
 
-可选实机测试会在本地产生数据。请勿将个人日志和进程列表上传至公开仓库。
+**如何排查型号或滚动问题？**
 
-```powershell
-New-Item -ItemType Directory -Force build
-rustc -C link-self-contained=yes window-fixture.rs -o build/window-fixture.exe
-cargo test --locked controlled_window -- --ignored
-cargo test --locked live_view -- --ignored
-# 仅限支持 NVML 的 NVIDIA 显卡
-cargo test --locked gpu_readout -- --ignored
-.\measure.ps1 -Exe .\target\release\StillMeter.exe -Seconds 25
-```
+先在硬件页重新识别，再用 `msinfo32`、任务管理器或 `winver` 核对。滚轮跟随 Windows 的每次滚动行数。[提交问题](https://github.com/SILENTGOD0726/StillMeter/issues)时请写明版本、缩放比例、输入设备和复现步骤。
 
-启动参数 `--interval-ms=250` 设置本次采样间隔，`--duration=60` 让测试实例在 60 秒后退出。定时退出不会自动保存日志。
+## 开发与路线图
 
-## 关于图标
+由 [SILENTGOD0726](https://github.com/SILENTGOD0726) 维护，使用 Rust 2021、windows-sys、Win32 和 GDI+，借助 OpenAI Codex 开发和测试。小窗场景参考 [TrafficMonitor](https://github.com/zhongyang219/TrafficMonitor)，本项目独立实现。详见[源码结构、测试和打包](CONTRIBUTING.md)。
 
-图标为参照《明日方舟：终末地》庄方宜形象绘制的非官方同人图，参考了[官方表情包第 6 弹](https://www.taptap.cn/moment/792591162794836786)。角色相关权利归原权利人所有。本项目与游戏官方没有关联。
+- [x] 1.0 监控、程序排行、采样设置、CSV 和置顶迷你窗
+- [x] 1.1 本机硬件、连续滚动、窗口与偏好记忆、可选快捷方式和安装包
+- [ ] 扩展不同厂商显卡的实时指标，增加多显卡选择
+- [ ] 补充触控板、多屏 DPI 和长时间采样回归测试
+
+## 许可与美术
+
+[MIT](LICENSE) **只覆盖源代码和构建脚本**。庄方宜及《明日方舟：终末地》相关角色、名称和原作美术权利归鹰角网络及相应权利人所有。StillMeter 与官方无隶属关系，未获官方背书。角色重绘、图标、截图、动图和第三方素材均排除在 MIT 授权之外。复用代码时请自行替换美术或另行取得相应授权。
+
+`kirin.svg` 为本项目独立绘制的非官方同人图，`kirin.png` 和 `kirin.ico` 由其导出。造型参考官方[表情包 #06](https://www.taptap.cn/moment/792591162794836786)和[庄方宜宣传图](https://www.taptap.cn/moment/792142205551643619)。官方原图未收入安装包。

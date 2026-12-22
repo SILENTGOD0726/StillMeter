@@ -1,0 +1,7 @@
+StillMeter 1.1.0   /   Windows x64
+双击 StillMeter.exe。便携版不会创建快捷方式，若需要桌面及开始菜单入口，请运行 Setup 安装包。
+按 P 查看进程排行，H 切换硬件，M 切换迷你窗，空格暂停，Ctrl+S 导出最近 3600 条记录。
+在进程表内滚轮滚动，或拖动右侧滑块。方向键、PageUp、PageDown、Home 和 End 可用。
+左下角可修改间隔，默认 1000 毫秒。显卡实时监控需要 NVIDIA 驱动，默认关闭。
+设置保存在 %LOCALAPPDATA%\StillMeter。F12 会在其中的 Screenshots 文件夹保存当前窗口图像。
+https://github.com/SILENTGOD0726/StillMeter

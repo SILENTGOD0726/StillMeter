@@ -1,5 +1,12 @@
 #![windows_subsystem = "windows"]
 mod canvas;
+mod capture;
+mod dialogs;
+mod hardware;
+mod identity;
+mod preferences;
+mod scroll;
+use dialogs::Dialog;
 #[cfg(test)]
 mod checks;
 mod processes;
@@ -32,6 +39,17 @@ use windows_sys::{
 };
 
 struct App {
+    hardware: Vec<(String, String)>,
+    hwscroll: scroll::Scroll,
+    device: bool,
+    welcome: Option<identity::Portrait>,
+    dialog: Option<Dialog>,
+    position: (i32, i32),
+    zoom: f32,
+    dpi: f32,
+    sizing: Option<(i32, i32, f32)>,
+    ephemeral: bool,
+    warned: bool,
     monitor: Monitor,
     data: History,
     scale: f32,
@@ -73,7 +91,18 @@ impl App {
                 (&mut animate as *mut i32).cast(),
                 0,
             );
-            Self {
+            let mut a = Self {
+                hardware: vec![],
+                hwscroll: Default::default(),
+                device: false,
+                welcome: None,
+                dialog: None,
+                position: (i32::MIN, 0),
+                zoom: 1.,
+                dpi: GetDpiForSystem() as f32 / 96.,
+                sizing: None,
+                ephemeral: false,
+                warned: false,
                 monitor,
                 data,
                 scale: GetDpiForSystem() as f32 / 96.,
@@ -95,7 +124,9 @@ impl App {
                 from: 0.,
                 start: Instant::now(),
                 animate: animate != 0,
-            }
+            };
+            a.refresh_hw();
+            a
         }
     }
     fn size(&self) -> (i32, i32) {
@@ -105,31 +136,103 @@ impl App {
             (h as f32 * self.scale).round() as i32,
         )
     }
+    fn list(&mut self) -> Option<&mut scroll::Scroll> {
+        if self.settings.is_some() || self.welcome.is_some() || self.dialog.is_some() || self.mini {
+            return None;
+        }
+        if self.device {
+            return Some(&mut self.hwscroll);
+        }
+        self.panel.as_mut().map(|p| &mut p.scroll)
+    }
     fn target(&self, l: LPARAM) -> usize {
         let x = (l as i16 as f32 / self.scale) as i32;
         let y = ((l >> 16) as i16 as f32 / self.scale) as i32;
-        if let Some(ref d) = self.settings {
+        if let Some(d) = &self.dialog {
             return d.hit(x, y);
         }
-        if !self.mini && (57..=447).contains(&y) {
-            if let Some(ref p) = self.panel {
+        if self.welcome.is_some() {
+            return if (517..=822).contains(&x) && (438..=486).contains(&y) {
+                70
+            } else if hit(false, x, y) == CLOSE {
+                CLOSE
+            } else {
+                NONE
+            };
+        }
+        if let Some(d) = &self.settings {
+            return d.hit(x, y);
+        }
+        if !self.mini && (71..569).contains(&y) && x >= 234 {
+            if let Some(p) = &self.panel {
                 return p.hit(x, y);
             }
+            if self.device {
+                return if self.hwscroll.hit(x, y) {
+                    BAR
+                } else if (845..=958).contains(&x) && (94..=131).contains(&y) {
+                    34
+                } else {
+                    NONE
+                };
+            }
+            if self.selected == 4 {
+                if !self.monitor.enabled() {
+                    return if (320..=484).contains(&x) && (411..=455).contains(&y) {
+                        GPU
+                    } else {
+                        NONE
+                    };
+                }
+                if (478..=597).contains(&x) && (207..=256).contains(&y) {
+                    return GPU;
+                }
+            }
         }
-        if self.selected == 4
-            && !self.mini
-            && self.monitor.enabled()
-            && (410..=501).contains(&x)
-            && (130..=183).contains(&y)
-        {
-            return GPU;
+        hit(self.mini, x, y)
+    }
+    fn persist(&mut self) {
+        if !self.ephemeral && !self.warned && preferences::Prefs::store(self).is_err() {
+            self.warned = true;
+            self.dialog = Some(Dialog::Notice(
+                "设置写入失败。请检查本地应用数据目录权限。".into(),
+            ));
         }
-        match hit(self.mini, x, y) {
-            GPU if self.selected != 4 || self.monitor.enabled() => NONE,
-            a => a,
+    }
+    fn refresh_hw(&mut self) {
+        self.hardware = hardware::identify();
+        self.hwscroll
+            .layout(146., 400., self.hardware.len() as f32 * 50.);
+    }
+    fn restore(&mut self) {
+        if self.ephemeral {
+            return;
+        }
+        let p = preferences::Prefs::read();
+        self.range = p.range;
+        self.selected = p.selected;
+        self.last_custom = p.ms;
+        self.custom = p.custom;
+        if p.custom {
+            self.interval = p.ms
+        }
+        self.zoom = p.zoom;
+        self.mini = p.mini && p.seen;
+        if let Some(loc) = p.location {
+            self.position = loc;
+        }
+        if !p.seen {
+            self.welcome = Some(identity::Portrait::new());
+        }
+        if p.gpu && !self.monitor.toggle_gpu() {
+            self.mini = false;
+            self.dialog = Some(Dialog::Notice(
+                "无法恢复显卡监控，请检查 NVIDIA 驱动。".into(),
+            ));
         }
     }
 }
+
 thread_local! {static STATE:RefCell<App>=RefCell::new(App::new());}
 fn app<T>(f: impl FnOnce(&mut App) -> T) -> T {
     STATE.with(|s| f(&mut s.borrow_mut()))
@@ -137,17 +240,14 @@ fn app<T>(f: impl FnOnce(&mut App) -> T) -> T {
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
-unsafe fn notify(hwnd: HWND, s: &str, err: bool) {
-    MessageBoxW(
-        hwnd,
-        wide(s).as_ptr(),
-        w!("StillMeter"),
-        if err {
-            MB_ICONWARNING
-        } else {
-            MB_ICONINFORMATION
-        },
-    );
+unsafe fn notify(hwnd: HWND, s: &str, _err: bool) {
+    if app(|a| a.mini) {
+        action(hwnd, SIZE);
+    }
+    app(|a| {
+        a.dialog = Some(Dialog::Notice(s.into()));
+    });
+    InvalidateRect(hwnd, null(), 0);
 }
 unsafe fn export(hwnd: HWND) {
     let mut path = [0u16; 1024];
@@ -199,125 +299,135 @@ unsafe fn resize(hwnd: HWND, x: i32, y: i32) {
     );
 }
 unsafe fn program_action(hwnd: HWND, id: usize) {
-    if id == 30 {
-        let open = app(|a| {
-            if a.panel.is_some() {
-                a.panel = None;
-                false
-            } else {
-                a.panel = Some(processes::Panel::new(a.selected.min(2)));
-                true
-            }
-        });
-        if open {
-            SetTimer(hwnd, 3, 2000, None);
-        } else {
-            KillTimer(hwnd, 3);
-        }
-    } else if id == 43 || id == 44 {
-        let mut dir = [0u16; 512];
-        let len = windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW(
-            dir.as_mut_ptr(),
-            512,
-        ) as usize;
-        if len == 0 || len >= dir.len() {
-            return;
-        }
-        let path =
-            std::path::PathBuf::from(String::from_utf16_lossy(&dir[..len])).join(if id == 43 {
-                "resmon.exe"
-            } else {
-                "Taskmgr.exe"
-            });
-        if let Err(e) = std::process::Command::new(path).spawn() {
-            notify(hwnd, &format!("无法打开系统工具。{e}"), true);
-        }
-    } else if (50..=55).contains(&id) {
-        let (row, closed) = app(|a| {
-            let Some(ref p) = a.panel else {
-                return (None, None);
-            };
-            if p.closed {
-                (None, a.closed.get(id - 50).cloned())
-            } else {
-                (p.pick(id - 50), None)
-            }
-        });
-        if let Some(row) = row.filter(|r| r.window) {
-            let q=wide(&format!("请求关闭 {}（PID {}）的一个主窗口？\n\n请先保存工作。程序可能提示保存或继续在后台运行。",row.name,row.pid));
-            if MessageBoxW(
-                hwnd,
-                q.as_ptr(),
-                w!("StillMeter"),
-                MB_OKCANCEL | MB_DEFBUTTON2 | MB_ICONQUESTION,
-            ) == IDOK
-            {
-                if let Some(c) = processes::request_close(&row) {
-                    app(|a| {
-                        a.closed.insert(0, c);
-                        a.closed.truncate(6);
-                    });
+    match id {
+        30..=32 => {
+            app(|a| {
+                a.device = id == 32;
+                if id == 30 {
+                    a.panel = Some(processes::Panel::new(a.selected.min(2)))
                 } else {
-                    notify(hwnd, "窗口已改变、已退出或没有权限。", true);
+                    a.panel = None
                 }
+            });
+            if id == 30 {
+                SetTimer(hwnd, 3, 2000, None);
+            } else {
+                KillTimer(hwnd, 3);
             }
         }
-        if let Some(c) = closed {
-            if processes::still_running(&c) {
-                notify(hwnd, "原进程仍在运行，请检查保存提示或系统托盘。", false);
+        33 => app(|a| a.dialog = Some(Dialog::About)),
+        34 => app(|a| a.refresh_hw()),
+        43 | 44 => {
+            let mut dir = [0u16; 512];
+            let len = windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW(
+                dir.as_mut_ptr(),
+                512,
+            ) as usize;
+            if len == 0 || len >= dir.len() {
+                notify(hwnd, "Windows 系统目录不可用。", true);
                 return;
             }
-            let q = wide(&format!(
-                "重新打开以下程序？\n{}\n不恢复上次的参数。",
-                c.path.display()
-            ));
-            if MessageBoxW(
-                hwnd,
-                q.as_ptr(),
-                w!("StillMeter"),
-                MB_OKCANCEL | MB_DEFBUTTON2 | MB_ICONQUESTION,
-            ) == IDOK
-            {
-                if let Err(e) = processes::reopen(&c) {
-                    notify(hwnd, &format!("启动失败。{e}"), true);
+            let path =
+                std::path::PathBuf::from(String::from_utf16_lossy(&dir[..len])).join(if id == 43 {
+                    "resmon.exe"
                 } else {
-                    app(|a| {
-                        if id - 50 < a.closed.len() {
-                            a.closed.remove(id - 50);
-                        }
+                    "Taskmgr.exe"
+                });
+            if let Err(e) = std::process::Command::new(path).spawn() {
+                notify(hwnd, &format!("无法打开系统工具。{e}"), true);
+            }
+        }
+        40..=42 | 45..=48 => app(|a| {
+            if let Some(p) = a.panel.as_mut() {
+                if id <= 42 {
+                    p.closed = id == 42;
+                    p.apps = id == 41;
+                } else {
+                    p.sort = id - 45;
+                    p.order();
+                }
+                p.selection = None;
+                p.layout();
+                p.scroll.jump(0.);
+            }
+        }),
+        10000.. => app(|a| {
+            let Some(p) = a.panel.as_mut() else { return };
+            let index = id % 10000;
+            let row = if p.closed {
+                a.closed.get(index).map(|x| x.row.clone())
+            } else {
+                p.pick(index)
+            };
+            if let Some(row) = row {
+                p.selection = Some((row.pid, row.born));
+                if id >= 20000 && row.window {
+                    a.dialog = Some(if p.closed {
+                        Dialog::Reopen(a.closed[index].clone(), index)
+                    } else {
+                        Dialog::Close(row)
                     });
                 }
             }
-        }
-    } else {
-        app(|a| {
-            if let Some(p) = a.panel.as_mut() {
-                match id {
-                    40..=42 => {
-                        p.closed = id == 42;
-                        p.apps = id == 41;
-                        p.page = 0;
+        }),
+        70 => app(|a| a.welcome = None),
+        71 => app(|a| a.dialog = None),
+        72 => {
+            let d = app(|a| a.dialog.take());
+            match d {
+                Some(Dialog::Close(row)) => {
+                    if let Some(c) = processes::request_close(&row) {
+                        app(|a| {
+                            a.closed.insert(0, c);
+                            a.closed.truncate(6);
+                        });
+                    } else {
+                        notify(hwnd, "窗口已改变、已退出或没有权限。", true);
                     }
-                    45..=48 => {
-                        p.sort = id - 45;
-                        p.page = 0;
-                        p.order();
-                    }
-                    56 => p.page = p.page.saturating_sub(1),
-                    57 => p.page = (p.page + 1).min(p.pages() - 1),
-                    _ => {}
                 }
+                Some(Dialog::Reopen(c, i)) => {
+                    if let Err(e) = processes::reopen(&c) {
+                        notify(hwnd, &format!("启动失败。{e}"), true);
+                    } else {
+                        app(|a| {
+                            if i < a.closed.len() {
+                                a.closed.remove(i);
+                            }
+                        });
+                    }
+                }
+                _ => {}
             }
-        });
+        }
+        73 => {
+            let code = windows_sys::Win32::UI::Shell::ShellExecuteW(
+                hwnd,
+                w!("open"),
+                w!("https://github.com/SILENTGOD0726/StillMeter/releases/latest"),
+                null(),
+                null(),
+                SW_SHOWNORMAL,
+            );
+            if code as usize <= 32 {
+                notify(hwnd, "无法启动浏览器，请手动打开 GitHub 发布页。", true);
+            }
+        }
+        74 => app(|a| {
+            a.dialog = None;
+            a.welcome = Some(identity::Portrait::new());
+        }),
+        _ => {}
     }
 }
+
 unsafe fn action(hwnd: HWND, id: usize) {
     match id {
-        30 | 40..=57 => program_action(hwnd, id),
+        30..=34 | 40..=48 | 70..=74 | 10000.. => program_action(hwnd, id),
         0..=4 => {
+            program_action(hwnd, 31);
             app(|a| {
                 if a.selected != id && a.animate {
-                    a.from = (a.selected as f32 - id as f32) * 72. + a.slide;
+                    a.from = (a.selected as f32 - id as f32) * 81. + a.slide;
                     a.slide = a.from;
                     a.start = Instant::now();
                     SetTimer(hwnd, 2, 16, None);
@@ -333,6 +443,8 @@ unsafe fn action(hwnd: HWND, id: usize) {
                 a.mini = !a.mini;
                 a.hover = NONE;
                 a.panel = None;
+                a.device = false;
+                a.scale = if a.mini { a.dpi } else { a.dpi * a.zoom };
             });
             KillTimer(hwnd, 3);
             resize(hwnd, r.left, r.top);
@@ -340,7 +452,7 @@ unsafe fn action(hwnd: HWND, id: usize) {
         MIN => {
             ShowWindow(hwnd, SW_MINIMIZE);
         }
-        CLOSE => {
+        CLOSE | 75 => {
             DestroyWindow(hwnd);
             return;
         }
@@ -381,6 +493,21 @@ unsafe fn action(hwnd: HWND, id: usize) {
         }
         _ => return,
     }
+    if matches!(id, 0..=7 | 9 | 14 | 25 | 70) {
+        app(|a| a.persist())
+    }
+    InvalidateRect(hwnd, null(), 0);
+}
+unsafe fn scroll_by(hwnd: HWND, d: f32) {
+    app(|a| {
+        let animate = a.animate;
+        if let Some(list) = a.list() {
+            list.by(d, animate);
+            if animate {
+                SetTimer(hwnd, 5, 16, None);
+            }
+        }
+    });
     InvalidateRect(hwnd, null(), 0);
 }
 unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -408,6 +535,13 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             EndPaint(hwnd, &ps);
         }
         WM_TIMER => {
+            if wp == 5 {
+                if !app(|a| a.list().is_some_and(|s| s.advance())) {
+                    KillTimer(hwnd, 5);
+                }
+                InvalidateRect(hwnd, null(), 0);
+                return 0;
+            }
             if wp == 4 {
                 DestroyWindow(hwnd);
                 return 0;
@@ -418,7 +552,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 }
                 app(|a| {
                     if let Some(p) = a.panel.as_mut() {
-                        if !a.paused && !p.closed {
+                        if !a.paused && !p.closed && a.dialog.is_none() && !p.scroll.dragging() {
                             p.refresh();
                         }
                     }
@@ -461,8 +595,69 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
         }
         WM_DPICHANGED => {
             let r = *(lp as *const RECT);
-            app(|a| a.scale = (wp & 65535) as f32 / 96.);
+            app(|a| {
+                a.dpi = (wp & 65535) as f32 / 96.;
+                a.scale = a.dpi * if a.mini { 1. } else { a.zoom };
+            });
             resize(hwnd, r.left, r.top);
+        }
+        WM_GETMINMAXINFO => {
+            let mm = &mut *(lp as *mut MINMAXINFO);
+            let (w, h) = app(|a| {
+                if a.mini {
+                    a.size()
+                } else {
+                    ((850. * a.dpi) as i32, (544. * a.dpi) as i32)
+                }
+            });
+            mm.ptMinTrackSize = POINT { x: w, y: h };
+        }
+        WM_MOVE => {
+            if IsIconic(hwnd) == 0 {
+                let mut r = zeroed();
+                GetWindowRect(hwnd, &mut r);
+                if r.left > -30000 {
+                    app(|a| a.position = (r.left, r.top));
+                }
+            }
+        }
+        WM_EXITSIZEMOVE => app(|a| a.persist()),
+        WM_MOUSEWHEEL => {
+            let delta = (wp >> 16) as i16 as f32;
+            let mut lines = 3u32;
+            SystemParametersInfoW(
+                SPI_GETWHEELSCROLLLINES,
+                0,
+                (&mut lines as *mut u32).cast(),
+                0,
+            );
+            let step = if lines == u32::MAX {
+                352.
+            } else {
+                44. * lines.min(20) as f32
+            };
+            scroll_by(hwnd, -delta / 120. * step);
+        }
+        WM_LBUTTONUP | WM_CAPTURECHANGED => {
+            let active = app(|a| {
+                let resizing = a.sizing.take().is_some();
+                if resizing {
+                    a.persist();
+                }
+                if let Some(s) = a.list() {
+                    let drag = s.dragging();
+                    s.end();
+                    drag || resizing
+                } else {
+                    resizing
+                }
+            });
+            if active && msg == WM_LBUTTONUP {
+                ReleaseCapture();
+            }
+            if active {
+                InvalidateRect(hwnd, null(), 0);
+            }
         }
         WM_LBUTTONDOWN => {
             let (id, drag) = app(|a| {
@@ -471,13 +666,63 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                     a.mini || ((lp >> 16) as i16 as f32) < 56. * a.scale,
                 )
             });
-            if id == NONE && drag {
+            if id == BAR {
+                app(|a| {
+                    let y = (lp >> 16) as i16 as f32 / a.scale;
+                    if let Some(s) = a.list() {
+                        s.begin(y);
+                    }
+                });
+                SetCapture(hwnd);
+                InvalidateRect(hwnd, null(), 0);
+            } else if id == GRIP {
+                let mut point = zeroed();
+                GetCursorPos(&mut point);
+                app(|a| a.sizing = Some((point.x, point.y, a.zoom)));
+                SetCapture(hwnd);
+            } else if id == NONE && drag {
                 SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
             } else if id != PLOT {
                 action(hwnd, id);
             }
         }
         WM_MOUSEMOVE => {
+            if let Some((x, y, z)) = app(|a| a.sizing) {
+                let mut point = zeroed();
+                GetCursorPos(&mut point);
+                let mut r = zeroed();
+                GetWindowRect(hwnd, &mut r);
+                let mut mi: MONITORINFO = zeroed();
+                mi.cbSize = size_of::<MONITORINFO>() as u32;
+                GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi);
+                app(|a| {
+                    let dx = (point.x - x) as f32 / W as f32;
+                    let dy = (point.y - y) as f32 / H as f32;
+                    let cap = ((mi.rcWork.right - mi.rcWork.left) as f32 / W as f32)
+                        .min((mi.rcWork.bottom - mi.rcWork.top) as f32 / H as f32)
+                        / a.dpi;
+                    a.zoom = (z + if dx.abs() > dy.abs() { dx } else { dy } / a.dpi)
+                        .clamp(0.85, cap.clamp(0.85, 1.8));
+                    a.scale = a.dpi * a.zoom;
+                });
+                resize(hwnd, r.left, r.top);
+                InvalidateRect(hwnd, null(), 0);
+                return 0;
+            }
+            if app(|a| {
+                let y = (lp >> 16) as i16 as f32 / a.scale;
+                if let Some(s) = a.list() {
+                    if s.dragging() {
+                        s.drag_to(y);
+                        return true;
+                    }
+                }
+                false
+            }) {
+                InvalidateRect(hwnd, null(), 0);
+                return 0;
+            }
+
             let changed = app(|a| {
                 let id = a.target(lp);
                 let redraw = id != a.hover || id == PLOT;
@@ -502,6 +747,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
         }
         WM_SETCURSOR if lp & 0xffff == HTCLIENT as isize => {
             let cursor = match app(|a| a.hover) {
+                GRIP => IDC_SIZENWSE,
                 PLOT => IDC_CROSS,
                 NONE => IDC_ARROW,
                 _ => IDC_HAND,
@@ -509,15 +755,68 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             SetCursor(LoadCursorW(null_mut(), cursor));
             return 1;
         }
-        WM_KEYDOWN if lp & (1 << 30) == 0 => {
+        WM_KEYDOWN => {
+            let key = wp as u16;
+            if key == VK_F12 {
+                if let Err(e) = app(|a| capture::save(a)) {
+                    notify(hwnd, &format!("截图保存失败。{e}"), true);
+                }
+                return 0;
+            }
+            if app(|a| a.dialog.is_some()) {
+                if key == VK_ESCAPE {
+                    action(hwnd, 71)
+                } else if key == VK_RETURN && app(|a| matches!(a.dialog, Some(Dialog::Notice(_)))) {
+                    action(hwnd, 72)
+                }
+                return 0;
+            }
+            if app(|a| a.welcome.is_some()) {
+                if key == VK_RETURN || key == VK_ESCAPE {
+                    action(hwnd, 70)
+                }
+                return 0;
+            }
+            if app(|a| a.list().is_some()) {
+                let dy = match key {
+                    VK_UP => -44.,
+                    VK_DOWN => 44.,
+                    VK_PRIOR => -352.,
+                    VK_NEXT => 352.,
+                    VK_HOME => -1e7,
+                    VK_END => 1e7,
+                    _ => 0.,
+                };
+                if dy != 0. {
+                    scroll_by(hwnd, dy);
+                    return 0;
+                }
+            }
+            if lp & (1 << 30) != 0 && key != VK_BACK {
+                return 0;
+            }
+
             if let Some(id) = app(|a| a.settings.as_mut().map(|d| d.key(wp as u16))) {
                 action(hwnd, id);
                 return 0;
             }
             let id = match wp as u16 {
                 0x50 if app(|a| a.mini) => NONE,
-                0x50 => 30,
-                VK_ESCAPE if app(|a| a.panel.is_some()) => 30,
+                0x50 => {
+                    if app(|a| a.panel.is_some()) {
+                        31
+                    } else {
+                        30
+                    }
+                }
+                0x48 if !app(|a| a.mini) => {
+                    if app(|a| a.device) {
+                        31
+                    } else {
+                        32
+                    }
+                }
+                VK_ESCAPE if app(|a| a.panel.is_some() || a.device) => 31,
                 VK_SPACE => PAUSE,
                 VK_ESCAPE if app(|a| a.mini) => SIZE,
                 0x4d => SIZE,
@@ -529,7 +828,13 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             };
             action(hwnd, id);
         }
-        WM_DESTROY => PostQuitMessage(0),
+        WM_DESTROY => {
+            app(|a| {
+                a.persist();
+                a.welcome = None;
+            });
+            PostQuitMessage(0);
+        }
         _ => return DefWindowProcW(hwnd, msg, wp, lp),
     }
     0
@@ -538,6 +843,9 @@ use windows_sys::Win32::UI::Input::Ime::ImmDisableIME;
 fn main() {
     unsafe {
         ImmDisableIME(0);
+        windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(w!(
+            "SILENTGOD0726.StillMeter"
+        ));
         let mut token = 0;
         let input = GdiplusStartupInput {
             GdiplusVersion: 1,
@@ -556,6 +864,11 @@ fn main() {
         wc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
         wc.hIcon = LoadIconW(instance, 1 as _);
         RegisterClassW(&wc);
+        app(|a| {
+            a.ephemeral = std::env::args_os()
+                .any(|s| s.to_string_lossy().starts_with("--duration=") || s == "--temporary");
+            a.restore();
+        });
         let mut duration = None;
         for arg in std::env::args_os().skip(1) {
             let Some(arg) = arg.to_str() else { continue };
@@ -578,16 +891,34 @@ fn main() {
                 duration = Some(seconds);
             }
         }
-        let (w, h) = app(|a| a.size());
-        let x = (GetSystemMetrics(SM_CXSCREEN) - w) / 2;
-        let y = (GetSystemMetrics(SM_CYSCREEN) - h) / 2;
+        let mut work: RECT = zeroed();
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut work as *mut RECT).cast(), 0);
+        let (w, h) = app(|a| {
+            let fit = ((work.right - work.left) as f32 / W as f32)
+                .min((work.bottom - work.top) as f32 / H as f32);
+            if !a.mini {
+                a.zoom = a.zoom.min((fit / a.dpi).max(0.6));
+            }
+            a.scale = a.dpi * if a.mini { 1. } else { a.zoom };
+            a.size()
+        });
+        let (x, y) = app(|a| {
+            if a.position.0 == i32::MIN {
+                (
+                    (work.right + work.left - w) / 2,
+                    (work.bottom + work.top - h) / 2,
+                )
+            } else {
+                a.position
+            }
+        });
         let hwnd = CreateWindowExW(
             WS_EX_APPWINDOW,
             wc.lpszClassName,
-            w!("StillMeter"),
+            w!("StillMeter · 性能监视器"),
             WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX,
-            x.max(0),
-            y.max(0),
+            x,
+            y,
             w,
             h,
             null_mut(),
@@ -596,8 +927,11 @@ fn main() {
             null(),
         );
         if hwnd.is_null() {
+            app(|a| a.welcome = None);
+            GdiplusShutdown(token);
             return;
         }
+        resize(hwnd, x, y);
         let round = 2i32;
         DwmSetWindowAttribute(hwnd, 33, (&round as *const i32).cast(), 4);
         SetTimer(hwnd, 1, app(|a| a.interval), None);
