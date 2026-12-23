@@ -1,4 +1,4 @@
-//! Optional user artwork stays local. The application always ships with a neutral mark.
+//! Optional user artwork stays local. The bundled dial is the fallback when no local portrait is available.
 use crate::canvas::*;
 use std::{ffi::c_void, ptr::null_mut};
 use windows_sys::Win32::{Graphics::GdiPlus::*, UI::Shell::SHCreateMemStream};
