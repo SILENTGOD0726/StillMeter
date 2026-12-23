@@ -6,17 +6,29 @@ use windows_sys::{
         Graphics::{Gdi::*, GdiPlus::*},
     },
 };
+#[derive(Default)]
+struct Fonts(Vec<((i32, bool, bool), HFONT)>);
+impl Drop for Fonts {
+    fn drop(&mut self) {
+        for (_, f) in self.0.drain(..) {
+            unsafe {
+                DeleteObject(f);
+            }
+        }
+    }
+}
+thread_local! {static FONTS:std::cell::RefCell<Fonts>=Default::default();}
 pub struct Canvas {
     h: HDC,
     pub g: *mut GpGraphics,
     pub s: f32,
 }
-pub const INK: u32 = 0x152f2b;
-pub const MUTE: u32 = 0x61746e;
-pub const BLUE: u32 = 0x087561;
+pub const INK: u32 = 0x192d35;
+pub const MUTE: u32 = 0x5b6b76;
+pub const BLUE: u32 = 0x006e66;
 pub const WHITE: u32 = 0xffffff;
-pub const LINE: u32 = 0xdfe7e3;
-pub const PALETTE: [u32; 5] = [BLUE, 0x267a85, 0xad672b, 0x356d9b, 0xb34d45];
+pub const LINE: u32 = 0xe1e8ea;
+pub const PALETTE: [u32; 5] = [BLUE, 0x6556a2, 0xb26b28, 0x2e6eaa, 0xb94750];
 impl Canvas {
     pub unsafe fn new(h: HDC, s: f32) -> Self {
         let mut g = null_mut();
@@ -88,8 +100,8 @@ impl Canvas {
                 GdipCreateLineBrush(
                     &self.p(0., top),
                     &self.p(0., bottom + 1.),
-                    0x60000000 | c,
-                    0x06000000 | c,
+                    0x42000000 | c,
+                    0x02000000 | c,
                     WrapModeTileFlipY,
                     &mut grad,
                 );
@@ -138,22 +150,37 @@ impl Canvas {
             } else {
                 w!("Microsoft YaHei UI")
             };
-            let font = CreateFontW(
-                -(sz * s).round() as i32,
-                0,
-                0,
-                0,
-                if bold { 600 } else { 400 },
-                0,
-                0,
-                0,
-                1,
-                0,
-                0,
-                5,
-                0,
-                face,
-            );
+            let key = ((sz * s).round() as i32, bold, t.is_ascii());
+            let font = FONTS.with(|cache| {
+                let mut fonts = cache.borrow_mut();
+                if let Some((_, f)) = fonts.0.iter().find(|(k, _)| *k == key) {
+                    return *f;
+                }
+                let font = CreateFontW(
+                    -key.0,
+                    0,
+                    0,
+                    0,
+                    if bold { 600 } else { 400 },
+                    0,
+                    0,
+                    0,
+                    1,
+                    0,
+                    0,
+                    5,
+                    0,
+                    face,
+                );
+                if !font.is_null() {
+                    if fonts.0.len() >= 64 {
+                        let (_, old) = fonts.0.remove(0);
+                        DeleteObject(old);
+                    }
+                    fonts.0.push((key, font));
+                }
+                font
+            });
             let prev = SelectObject(self.h, font);
             SetTextColor(self.h, c.swap_bytes() >> 8);
             let chars: Vec<_> = t.encode_utf16().chain([0]).collect();
@@ -173,7 +200,6 @@ impl Canvas {
                 DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER | DT_END_ELLIPSIS | align,
             );
             SelectObject(self.h, prev);
-            DeleteObject(font);
             size.cx as f32 / s
         }
     }

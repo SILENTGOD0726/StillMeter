@@ -13,34 +13,65 @@ cargo build --release --locked
 .\target\release\StillMeter.exe --temporary
 ```
 
-`--temporary` 跳过首启和偏好读写。可用 `--duration=20` 做定时退出测试，或 `--interval-ms=500` 指定本次采样间隔。
+`--temporary` 跳过偏好读写，仍可加载本机头像。可用 `--duration=20` 做定时退出测试，或 `--interval-ms=500` 指定本次采样间隔。
 
 ## 测试与打包
+
+本地预览版的目录和用户首选项与 1.x 和 2.x 隔离。先执行 cargo fmt --check 和 cargo test --locked --offline。若改动依赖，在已缓存对应 crate 的环境运行 python qa/notices.py 更新 Windows x64 GNU 的依赖清单和许可文本。重建图标需 Pillow 与 PyMuPDF，源文件与边界见 assets/PROVENANCE.md。程序运行本身不需要 Python。打包后运行 qa/verify-dev.ps1 从便携包校验版本、SHA-256、旧参数拒绝和短时间启动退出。
+
 
 ```powershell
 New-Item -ItemType Directory -Force build
 rustc -C link-self-contained=yes window-fixture.rs -o build/window-fixture.exe
+cargo test --release --locked v3_motion -- --ignored --nocapture
 cargo test --locked native_scroll -- --ignored --nocapture
 cargo test --locked controlled_window -- --ignored
 cargo test --locked live_view -- --ignored
 # 兼容 NVIDIA 驱动的机器另测
 cargo test --locked gpu_readout -- --ignored --nocapture
 
+# 内存清理仅针对测试子进程，保留其他进程的工作集
+rustc -C link-self-contained=yes memory-fixture.rs -o build/memory-fixture.exe
+cargo test --locked real_working_set_trim -- --ignored --nocapture
+cargo test --locked live_tools -- --ignored --nocapture
+cargo test --locked live_memory_lists -- --ignored --nocapture
+# 仅在 MSI Afterburner 正在发布 CPU 频率时运行
+cargo test --locked live_afterburner -- --ignored --nocapture
+# 以下仅为遗留协议的普通权限测试，提升权限时严禁运行
+cargo test --locked limited_token_reports_privilege_failure -- --ignored --nocapture
+
 # makensis.exe 已在 PATH 时可省略 -MakeNSIS 参数
 .\package.ps1 -MakeNSIS 'C:\Program Files (x86)\NSIS\makensis.exe'
-.\measure.ps1 -Exe .\dist\StillMeter.exe -Seconds 15
+.\measure.ps1 -Exe .\dist\3.0.0\StillMeter.exe -Seconds 15
 ```
 
-打包脚本先运行常规测试，再构建发布版，生成 `dist` 下的 EXE、安装器、便携 ZIP 和 SHA-256 清单。发布前在无已安装副本的标准账户检查两项快捷方式的选中和取消状态。静默测试可用 `/S /NoDesktop /NoStartMenu`。用两个快捷方式各启动一次，检查目标和图标，重启确认偏好恢复。便携版应能单独运行。
+打包脚本先运行常规测试，再构建发布版，生成 `dist\<版本号>` 下的 EXE、安装器、便携 ZIP 和 SHA-256 清单。发布前在无已安装副本的标准账户检查两项快捷方式的选中和取消状态。静默测试可用 `/S /NoDesktop /NoStartMenu`。用两个快捷方式各启动一次，检查目标和图标，重启确认偏好恢复。便携版应能单独运行。
 
 `native_scroll` 用独立 HWND 向实际窗口过程发送滚轮、细分滚动、拖动和按键消息。它不代替实体鼠标和触控板验收。`controlled_window` 只操作测试子程序。`live_view` 约需 65 秒，调用应用绘制代码保存真实采样结果。输出在 `build/qa110`，包含本机进程信息，不要公开上传。`measure.ps1` 获取进程 CPU 时间增量并按墙钟时间与逻辑处理器数归一化，内存取自 Windows 性能计数器。
+
+`live_tools` 在 `build/qa122` 保存传感器、逐通道视图和清理记录，使用测试进程重新访问 128 MiB 内存。测试会注册并移除临时托盘图标，不执行全系统清理。使用 Afterburner 时可按 CSV 中的 `mahm_unix_s` 对齐源端轮询时间。MAHM 读取以本机 SDK 的 `Include/MAHMSharedMemory.h` v2 布局为准，无需分发该头文件。
+
+### 核对 CPU 频率与温度
+
+在根目录用一个 PowerShell 窗口运行 `.\verify-cpu.ps1`，再在另一窗口立即运行 `cargo test --locked live_tools -- --ignored --nocapture`。需事先构建测试子程序和测试二进制，并在 Afterburner 启用 CPU 频率和温度，每秒刷新一次。脚本以 .NET 独立读取同一共享区，按源端时间戳比对 CSV 内每个有效通道的单精度数值，结果写入 `build/qa122/cross-check.json`。它验证数据传递，无法校准硬件传感器。
+
+## 验证动画
+
+运行 `v3_motion` 时可设置 `QA_RECORD=1` 记录测试窗口自己的绘制帧，再执行 `python qa/render-motion.py` 生成视频。录制需要额外磁盘空间，编码需要 FFmpeg 与 Pillow。使用没有个人头像的测试目录生成公开截图。帧间隔衡量的是测试窗口绘制时序，不能据此推断显示器实际刷新率。
 
 ## 代码地图
 
 | 模块 | 职责 |
 | --- | --- |
 | `monitor.rs` | CPU 时间差、内存、PDH 磁盘、物理网卡、可选 NVML、循环缓冲和 CSV |
-| `hardware.rs` | 固件注册信息、Windows 拓扑、SetupAPI、驱动专用显存和系统版本 |
+| `windows_cpu.rs` | Windows PDH 逻辑处理器与独立热区读数 |
+| `motion.rs` | 窗口缓冲、过渡动画和刷新调度 |
+| `cpu_channels.rs` | 只读 MAHM v2 通道与快照检查 |
+| `tray.rs` | 托盘菜单和内存数字图标 |
+| `hardware.rs`、`ram_specs.rs` | 固件注册信息、Windows 拓扑、SetupAPI、专用显存、系统版本和 SMBIOS 内存配置 |
+| `system_cleanup.rs` | 旧协议，仅在测试构建中编译。开发版拒绝旧命令行开关 |
+| `memory_tools.rs` | 内存状态、工作集回收、自动清理策略和页列表采样 |
+| `sensors.rs`、`tools_view.rs` | 本机传感器读取、内存管理页与侧边浮窗 |
 | `processes.rs` | x64 进程快照、排序、PID 与创建时间复核、请求关闭与重开 |
 | `main.rs`、`preferences.rs` | 消息循环、定时器、窗口几何和偏好持久化 |
 | `view.rs`、`canvas.rs`、`scroll.rs` | 绘制、坐标变换、滚动与命中测试 |

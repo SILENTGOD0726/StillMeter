@@ -1,6 +1,6 @@
 use std::{env, path::PathBuf, process::Command};
 fn main() {
-    for file in ["app.rc", "kirin.ico", "app.manifest"] {
+    for file in ["app.rc", "assets/needle.ico", "app.manifest"] {
         println!("cargo:rerun-if-changed={file}");
     }
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());

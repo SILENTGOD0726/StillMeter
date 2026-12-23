@@ -3,18 +3,24 @@ $ErrorActionPreference="Stop"
 Push-Location $PSScriptRoot
 try {
     $null=Get-Command $MakeNSIS -ErrorAction Stop
-    $null=New-Item -Type Directory -Force dist
+    $version=[regex]::Match((Get-Content -Raw Cargo.toml),'(?m)^version = "([0-9]+\.[0-9]+\.[0-9]+(?:-dev\.[0-9]+)?)"\r?$').Groups[1].Value
+    if(!$version){throw "Cannot read package version"}
+    $out=Join-Path dist $version
+    $null=New-Item -Type Directory -Force $out
+    $exe=Join-Path $out "StillMeter.exe"
+    $setup=Join-Path $out "StillMeter-$version-Setup.exe"
+    $sha=Join-Path $out "SHA256SUMS.txt"
     cargo test --locked
     if($LASTEXITCODE){throw "cargo test failed"}
     cargo build --locked --release
     if($LASTEXITCODE){throw "release build failed"}
     $target=if($env:CARGO_TARGET_DIR){$env:CARGO_TARGET_DIR}else{"target"}
-    Copy-Item -LiteralPath (Join-Path $target "release\StillMeter.exe") -Destination "dist\StillMeter.exe" -Force
-    & $MakeNSIS /INPUTCHARSET UTF8 /V2 setup.nsi
+    Copy-Item -LiteralPath (Join-Path $target "release\StillMeter.exe") -Destination $exe -Force
+    & $MakeNSIS /INPUTCHARSET UTF8 /V2 "/DVERSION=$version" "/DOUTPUT_DIR=$out" setup.nsi
     if($LASTEXITCODE){throw "makensis failed"}
-    $zip="dist\StillMeter-1.1.0-Windows-x64.zip"
-    Compress-Archive -LiteralPath "dist\StillMeter.exe","LICENSE","QUICKSTART.txt" -DestinationPath $zip -Force
-    $hashes=Get-FileHash -LiteralPath "dist\StillMeter.exe","dist\StillMeter-1.1.0-Setup.exe",$zip
-    $hashes | ForEach-Object {$_.Hash.ToLower()+"  "+[IO.Path]::GetFileName($_.Path)} | Set-Content -Encoding ascii "dist\SHA256SUMS.txt"
-    Get-Content "dist\SHA256SUMS.txt"
+    $zip=Join-Path $out "StillMeter-$version-Windows-x64.zip"
+    Compress-Archive -LiteralPath $exe,"LICENSE","QUICKSTART.txt","THIRD-PARTY-NOTICES.txt","SBOM.cdx.json" -DestinationPath $zip -Force
+    $hashes=Get-FileHash -LiteralPath $exe,$setup,$zip
+    $hashes | ForEach-Object {$_.Hash.ToLower()+"  "+[IO.Path]::GetFileName($_.Path)} | Set-Content -Encoding ascii $sha
+    Get-Content $sha
 } finally {Pop-Location}

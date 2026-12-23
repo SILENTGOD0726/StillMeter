@@ -1,0 +1,37 @@
+# 监控指标字典及迁移
+
+默认 1000 ms，可选 100–60000 ms。采样间隔以单调钟计算。历史上限 3600 条，范围 60/300/900 秒。历史均值仅计有效样本的算术平均，峰值取同一范围有效样本最大值，无有效样本则均为空。B 为字节，KiB/MiB/GiB 分别除以 1024 的一、二、三次方。下表中“每帧”指采样，不指绘制。
+
+|字段|单位与定义|来源、频度与失效|
+|---|---|---|
+|cpu_percent|% = 100 × (Δ内核 + Δ用户 − Δ空闲) / (Δ内核 + Δ用户)|GetSystemTimes，OS 累计计时，每帧差分；无基数、分母为零、回退或长间隔时空|
+|total_bytes、used_bytes、memory_percent|B，总物理量、总量减可用量、已用 / 总量 × 100%|GlobalMemoryStatusEx，OS 快照，每帧，总量为零或可用超过总量无效|
+|disk_read_Bps、disk_write_Bps|B/s，物理磁盘总计，合计为两向之和|PDH PhysicalDisk(_Total)，每帧，预热、权限、无效状态或负值留空|
+|net_recv_Bps、net_send_Bps|B/s，按 LUID 对活动硬件接口做字节差分再除以秒|GetIfTable2Ex，每帧，接口集合变化、回绕、错误或无网卡时无法连续比较，不计 VPN 虚拟流量|
+|gpu_percent、gpu_temp_C、vram_used_bytes、vram_total_bytes|利用率 %、核心 °C、显存占用与容量 B|NVML 首个设备，每帧，dev.2 起默认开启，可在 GPU 页面关闭。缺驱动、设备掉线或字段不支持时独立留空|
+|gpu_core_mhz、gpu_memory_mhz、gpu_power_W、gpu_fan_target_percent|核心/显存 MHz，功率 mW / 1000 得 W，风扇目标 % 非 RPM|NVML 可选函数，每帧，缺项不推断|
+|pagefile_percent、pages_in_per_sec、pages_out_per_sec|页文件占比 %、读入/写出页数每秒|PDH Paging File/Memory，每帧，不等于缺页或 DRAM 吞吐|
+|ram_configured_MT_s、插槽、装条、配置电压|MT/s、个、条、mV ÷ 1000 得 V|SMBIOS 静态配置，初始化识别，空字段或混合速率不冒充单一实时值|
+|mahm_unix_s、cpuN_mhz、cpuN_C、cpu_power_W|发布秒戳、通道 MHz、°C、CPU W|MAHM v2 只读，核对两帧，源端秒级，同一帧可重复。超过 5 s 或未来超过 2 s 无效。编号不保证物理核映射|
+|cpu_max_channel_mhz、cpu_max_channel_C|当次有效通道各自最大值，MHz、°C|MAHM 派生，无有效通道则空|
+|cpu_temp_C、cpu_core_V、gpu_core_V、ram_read_Bps、ram_write_Bps|封装 °C、核心 V、内存控制器吞吐 B/s|可选 LHM 回环，成功后约 2 s 再请求。拒绝 VID、热点替代和理论带宽。源缺失留空，真实带宽仍未核验|
+|提交量/上限、缓存、待机、修改页|页数 × 系统页大小换算 B，缓存与待机可能重叠|Windows 内存接口与 PDH，工具计时器按需更新，失败独立缺失|
+|进程 CPU、工作集、I/O|系统归一化时间占比 %、含共享页的驻留 B、进程读写差值 B/s|进程快照约 2 s，PID 与创建时间共同匹配，I/O 可能包括设备与网络|
+|清理日志|触发时刻、范围、PID、成功/保护/跳过数、前后与约 5 s 复测的可用量、工作集、待机与修改页 B、实际秒数、进程缺页增量及结果|按操作记录，缺测留空。缺页含软缺页。不把全机变化归因为回收，不承诺净释放|
+
+CSV 使用 UTF-8 BOM、逗号和 CRLF。旧 30 列及动态通道保持顺序，新增列按表头读取。空字段表示未测得，0 为有效测量。旧日志无时区时不得猜测 UTC。清理日志独立于监控 CSV。
+
+## 2.0.0-dev.1 的新增字段
+
+schema_version 固定为 2。utc_offset_min 是采样时本地时间减 UTC 的分钟数，转换失败留空。sample_interval_ms 记录设定周期，实际间隔还包含调度延迟。gap=1 表示与前帧断开。cpu_status、memory_status、disk_status、network_status、gpu_status 和 mahm_status 分别描述总负载、物理占比、磁盘合计、网络合计、GPU 负载和通道来源。某个总量缺失时，独立可用的分量仍可导出。来源与单位见上表，不逐行重复。
+
+ok 有效，loading 等待基数，disabled 未启用，unsupported 不支持，permission_denied 来源拒绝，stale 过期，disconnected 断开，reset 计数不连续，error 读取失败。主指标快照有效期为采样周期的三倍加 1000 ms。暂停明确显示历史。旧日志按原表头读取，缺少的状态和时区保持未知，不按新规则重算历史。当前只在能识别的错误上区分权限，部分 Windows 错误仍合并到 error。
+
+## 2.0.0-dev.2 的 Windows 计数器
+
+CSV 在 mahm_status 之后追加字段，保留 v2 旧列和顺序。每帧采集，首帧、恢复时的第一帧以及不可用的值留空。动态列取该次导出中出现过的逻辑处理器编号并按数值排序。
+
+- win_cpu_G_N_load_pct 取自 Processor Information 实例 G,N 的 % Processor Time，单位为百分比。
+- win_cpu_G_N_performance_pct 取自同一实例的 % Processor Performance。100% 对应标称性能，允许超过 100%。汇总页对可用值求算术平均，不据此换算 MHz。
+- win_zone_max_C 为 Thermal Zone Information 各可用热区的最高温度。High Precision Temperature 的原始值除以 10 后减 273.15，结果单位为 °C。热区归属由设备固件决定，不能据此认定 CPU 温度。
+- Windows 计数器与可选的 MAHM 和 LHM 独立。原有频率、功耗和 CPU 温度列仍只记录对应的硬件来源。独立 CPU 硬件传感器仍为正式发布条件。

@@ -8,6 +8,8 @@ pub enum Dialog {
     Close(Row),
     Reopen(Closed, usize),
     About,
+    MemoryClean(u8),
+    Trim(Row),
 }
 impl Dialog {
     pub fn hit(&self, x: i32, y: i32) -> usize {
@@ -58,8 +60,7 @@ impl Dialog {
                 MUTE,
                 "空格  暂停或继续      Ctrl + S  导出日志",
             );
-            for (x, id, title) in [(311., 73, "查看 GitHub 更新"), (507., 74, "再次查看引导")]
-            {
+            for (x, id, title) in [(311., 73, "查看 GitHub 更新"), (507., 74, "使用说明")] {
                 c.rect(
                     x,
                     365.,
@@ -84,6 +85,18 @@ impl Dialog {
         }
         let (title, body, sub, action) = match self {
             Self::Notice(s) => ("StillMeter", s.clone(), "", "知道了"),
+            Self::Trim(row) => (
+                "回收这个进程的工作集？",
+                format!("PID {}  ·  {}", row.pid, row.name),
+                "工作集可能回涨，重新访问时可能短暂变慢。",
+                "仅回收此进程",
+            ),
+            Self::MemoryClean(_) => (
+                "回收本会话工作集？",
+                "仅处理本会话中可访问的程序，跳过保护名单和关键进程。".into(),
+                "工作集可能回涨，重新读盘可能引起短暂卡顿。",
+                "确认回收",
+            ),
             Self::Close(r) => (
                 "请求关闭窗口？",
                 format!("{}   ·   PID {}", r.name, r.pid),

@@ -155,6 +155,16 @@ impl Panel {
         p.refresh();
         p
     }
+    pub fn selected(&self) -> Option<&Row> {
+        let key = self.selection?;
+        self.rows
+            .iter()
+            .find(|r| (r.pid, r.born) == key && !self.closed)
+    }
+    #[cfg(test)]
+    pub fn find_pid(&self, pid: u32) -> Option<&Row> {
+        self.rows.iter().find(|r| r.pid == pid)
+    }
     pub fn refresh(&mut self) {
         let Some(mut rows) = snapshot() else {
             self.error = true;
@@ -221,6 +231,8 @@ impl Panel {
             (717..=839, 91..=130) => 43,
             (841..=965, 91..=130) => 44,
             (475..=882, 140..=177) if !self.closed => 45 + ((x - 475) / 102) as usize,
+            (716..=826, 534..=566) if self.selected().is_some() => 49,
+            (833..=959, 534..=566) if self.selected().is_some() => 50,
             (266..=960, 178..=529) => {
                 let j = self.index(y);
                 if x >= 888 {
@@ -232,7 +244,13 @@ impl Panel {
             _ => NONE,
         }
     }
-    pub fn draw(&self, c: &Canvas, closed: &[Closed], hover: usize) {
+    pub fn draw(
+        &self,
+        c: &Canvas,
+        closed: &[Closed],
+        hover: usize,
+        cleaner: &crate::memory_tools::Cleaner,
+    ) {
         c.rect(267., 91., 300., 39., 12., 0xe7eeea);
         for (j, title) in ["全部进程", "窗口程序", "关闭记录"].iter().enumerate() {
             let x = 267. + j as f32 * 100.;
@@ -393,11 +411,82 @@ impl Panel {
         } else if !self.closed && self.count() == 0 {
             c.center(265., 329., 690., 15., MUTE, "当前筛选下没有程序");
         }
+        if let Some(r) = self.selected() {
+            let protected = cleaner.excluded.contains(&r.name.to_lowercase());
+            c.label(
+                272.,
+                550.,
+                433.,
+                13.,
+                INK,
+                &format!(
+                    "PID {}   ·   {}   ·   {:.1} MiB",
+                    r.pid,
+                    r.name,
+                    r.values[1] / MIB
+                ),
+            );
+            for (x, w, id, text) in [
+                (
+                    716.,
+                    110.,
+                    49,
+                    if protected {
+                        "取消同名保护"
+                    } else {
+                        "保护同名程序"
+                    },
+                ),
+                (
+                    833.,
+                    126.,
+                    50,
+                    if cleaner.busy() {
+                        "正在处理…"
+                    } else {
+                        "回收此进程"
+                    },
+                ),
+            ] {
+                let enabled = id == 49 || (!protected && !cleaner.busy());
+                c.rect(
+                    x,
+                    534.,
+                    w,
+                    31.,
+                    8.,
+                    if !enabled {
+                        0xe9eeeb
+                    } else if hover == id {
+                        0x105746
+                    } else if id == 50 {
+                        BLUE
+                    } else {
+                        0xe3f0ea
+                    },
+                );
+                c.center(
+                    x,
+                    549.,
+                    w,
+                    13.,
+                    if !enabled {
+                        MUTE
+                    } else if id == 50 || hover == id {
+                        WHITE
+                    } else {
+                        BLUE
+                    },
+                    text,
+                );
+            }
+            return;
+        }
         let msg = if self.closed {
             "只记录最近 6 次请求。重开时不恢复命令行参数。".to_owned()
         } else {
             format!(
-                "{} 个进程    ·    每 2 秒更新    ·    内存为工作集，读写含文件、网络和设备 I/O",
+                "{} 个进程    ·    每 2 秒更新    ·    选中一行可保护同名程序或单独回收工作集",
                 self.count()
             )
         };

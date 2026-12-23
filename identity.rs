@@ -1,4 +1,4 @@
-//! Brand artwork is decoded only on the welcome screen.
+//! Optional user artwork stays local. The application always ships with a neutral mark.
 use crate::canvas::*;
 use std::{ffi::c_void, ptr::null_mut};
 use windows_sys::Win32::{Graphics::GdiPlus::*, UI::Shell::SHCreateMemStream};
@@ -8,9 +8,30 @@ pub struct Portrait {
 }
 impl Portrait {
     pub fn new() -> Self {
+        Self::decode(include_bytes!("assets/needle.png"))
+    }
+    pub fn local() -> Option<Self> {
+        let path = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
+            .join("StillMeter-3")
+            .join("portrait.png");
+        if std::fs::metadata(&path).ok()?.len() > 1_048_576 {
+            return None;
+        }
+        let data = std::fs::read(path).ok()?;
+        if data.len() < 24 || !data.starts_with(b"\x89PNG\r\n\x1a\n") {
+            return None;
+        }
+        let width = u32::from_be_bytes(data[16..20].try_into().ok()?);
+        let height = u32::from_be_bytes(data[20..24].try_into().ok()?);
+        if width != height || !(16..=1024).contains(&width) {
+            return None;
+        }
+        let p = Self::decode(&data);
+        (!p.image.is_null()).then_some(p)
+    }
+    fn decode(data: &[u8]) -> Self {
         unsafe {
-            static PNG: &[u8] = include_bytes!("kirin.png");
-            let stream = SHCreateMemStream(PNG.as_ptr(), PNG.len() as u32);
+            let stream = SHCreateMemStream(data.as_ptr(), data.len() as u32);
             let mut image = null_mut();
             if !stream.is_null() {
                 GdipLoadImageFromStream(stream, &mut image);
@@ -22,7 +43,7 @@ impl Portrait {
         unsafe {
             let s = c.s;
             if self.image.is_null() {
-                c.label(x, y + 100., d, 14., WHITE, "插画解码失败，请重新安装。");
+                c.label(x, y + 100., d, 14., WHITE, "无法载入应用图标");
                 return;
             }
             GdipSetInterpolationMode(c.g, InterpolationModeHighQualityBicubic);
@@ -54,79 +75,46 @@ impl Drop for Portrait {
     }
 }
 pub fn mark(c: &Canvas, x: f32, y: f32, s: f32, col: u32) {
-    let points = [
-        (0., 12.),
-        (6., 12.),
-        (10., 5.),
-        (15., 22.),
-        (21., 0.),
-        (25., 12.),
-        (32., 12.),
-    ];
-    let path: Vec<_> = points.iter().map(|(u, v)| (x + u * s, y + v * s)).collect();
-    c.plot(&path, 2.6 * s, col, None);
-    c.dot(x + 32. * s, y + 12. * s, 2.5 * s, col);
-}
-pub fn petal(c: &Canvas, x: f32, y: f32, r: f32, color: u32) {
-    for i in 0..5 {
-        let a = i as f32 * std::f32::consts::TAU / 5. - 1.57;
-        c.dot(x + r * a.cos(), y + r * a.sin(), r * 0.78, color);
-    }
-    c.dot(x, y, r * 0.39, 0xe5bd71);
+    let (cx, cy) = (x + 15. * s, y + 11. * s);
+    let arc: Vec<_> = (0..=40)
+        .map(|i| {
+            let a = (38. + 284. * i as f32 / 40.).to_radians();
+            (cx + 12. * s * a.cos(), cy + 12. * s * a.sin())
+        })
+        .collect();
+    c.plot(&arc, 3.2 * s, col, None);
+    c.line(cx, cy, cx + 15. * s, cy, 3.6 * s, col);
+    c.dot(cx, cy, 3.1 * s, col);
+    c.dot(cx + 15. * s, cy, 1.8 * s, col);
 }
 pub fn welcome(c: &Canvas, p: &Portrait, hover: usize) {
     c.shade();
-    c.rect(133., 99., 734., 442., 23., WHITE);
-    c.rect(133., 99., 339., 442., 23., 0x103b34);
-    c.rect(444., 99., 32., 442., 0., 0x103b34);
-    for r in [126., 143., 146.] {
-        c.ring(304., 309., r, 0.9, 0x335b50);
+    c.rect(133., 99., 734., 442., 23., 0xf4f1e8);
+    c.rect(133., 99., 339., 442., 23., 0x123c35);
+    c.rect(444., 99., 32., 442., 0., 0x123c35);
+    p.draw(c, 218., 178., 172.);
+    c.text(145., 391., 318., 31., true, 0xf4f1e8, "StillMeter", 1);
+    c.center(145., 432., 318., 14., 0x9dd7c8, "3.0  本地预览");
+    c.text(515., 161., 330., 25., true, INK, "查看这台电脑的负载", 0);
+    for (i, (title, detail)) in [
+        ("基础监控在本机运行", "按 P 查看进程，按 F1 了解读数来源。"),
+        ("按 C 查看各逻辑处理器", "GPU 默认开启，可能增加独显功耗。"),
+        ("随时暂停或退出", "空格暂停，关闭窗口退出。按 L 管理内存。"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let y = 220. + i as f32 * 72.;
+        c.text(517., y, 323., 16., true, INK, title, 0);
+        c.label(517., y + 26., 331., 13.5, 0x405c53, detail);
     }
-    for (x, y, r) in [
-        (190., 177., 6.),
-        (405., 182., 3.7),
-        (430., 398., 5.),
-        (187., 421., 3.),
-    ] {
-        petal(c, x, y, r, 0xf0ecce);
-    }
-    p.draw(c, 148., 147., 311.);
-    c.center(133., 493., 343., 13., 0xe3d6aa, "庄方宜   /   春梨");
-    mark(c, 517., 161., 0.92, BLUE);
-    c.text(561., 171., 206., 20., true, INK, "StillMeter", 0);
-    c.text(515., 240., 340., 28., true, INK, "欢迎使用 StillMeter", 0);
-    c.label(
-        517.,
-        289.,
-        324.,
-        15.,
-        MUTE,
-        "在本机查看实时负载，按 P 查找高占用进程。",
-    );
-    c.label(
-        517.,
-        319.,
-        324.,
-        15.,
-        MUTE,
-        "按 M 切换迷你窗，按 Ctrl + S 导出日志。",
-    );
-    c.rect(517., 358., 302., 1., 0., LINE);
-    c.label(
-        517.,
-        389.,
-        317.,
-        13.,
-        MUTE,
-        "默认每秒采样一次。监控数据仅保存在内存中。",
-    );
     c.rect(
         517.,
         438.,
         305.,
         48.,
         13.,
-        if hover == 70 { 0x125846 } else { BLUE },
+        if hover == 70 { 0x125846 } else { 0x123c35 },
     );
-    c.text(517., 462., 305., 16., true, WHITE, "开始监控", 1);
+    c.text(517., 462., 305., 16., true, WHITE, "返回监控", 1);
 }

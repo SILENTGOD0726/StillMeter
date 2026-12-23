@@ -26,6 +26,13 @@ pub struct Sample {
     pub time: SYSTEMTIME,
     pub tick: Instant,
     pub gap: bool,
+    pub offset_minutes: Option<i32>,
+    pub period_ms: u32,
+    expired: bool,
+    warming: bool,
+    gpu_enabled: bool,
+    network_status: Status,
+    disk_status: Status,
     pub cpu: f64,
     pub used: f64,
     pub total: f64,
@@ -36,16 +43,206 @@ pub struct Sample {
     pub gpu: f64,
     pub temp: f64,
     pub vram: f64,
+    pub native: crate::windows_cpu::Frame,
+    pub cpu_mhz: f64,
+    pub channels: crate::cpu_channels::Reading,
+    pub gpu_mhz: f64,
+    pub gpu_mem_mhz: f64,
+    pub gpu_watts: f64,
+    pub fan_pct: f64,
+    pub vram_total: f64,
+    pub pages_in: f64,
+    pub pages_out: f64,
+    pub pagefile_pct: f64,
+    pub ram_configured_mt: f64,
+    pub advanced: crate::sensors::Sensors,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Ok,
+    Loading,
+    Disabled,
+    Unsupported,
+    Denied,
+    Stale,
+    Disconnected,
+    Reset,
+    Error,
+}
+impl Status {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Loading => "loading",
+            Self::Disabled => "disabled",
+            Self::Unsupported => "unsupported",
+            Self::Denied => "permission_denied",
+            Self::Stale => "stale",
+            Self::Disconnected => "disconnected",
+            Self::Reset => "reset",
+            Self::Error => "error",
+        }
+    }
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::Ok => "有效",
+            Self::Loading => "等待下一次采样",
+            Self::Disabled => "未开启，按需启用",
+            Self::Unsupported => "当前设备或系统不提供",
+            Self::Denied => "没有读取权限，请检查来源设置",
+            Self::Stale => "读数已过期，等待刷新",
+            Self::Disconnected => "来源断开，请检查设备或程序",
+            Self::Reset => "计数已重置，等待下一帧",
+            Self::Error => "读取失败，请检查计数器",
+        }
+    }
+}
+
+pub struct Reading {
+    pub value: Option<f64>,
+    pub status: Status,
+    pub source: &'static str,
+    pub unit: &'static str,
+    pub observed: Instant,
+    pub valid_ms: u64,
+}
+impl Reading {
+    pub fn at(mut self, now: Instant) -> Self {
+        if self.value.is_some()
+            && now.saturating_duration_since(self.observed).as_millis() > self.valid_ms as u128
+        {
+            self.value = None;
+            self.status = Status::Stale;
+        }
+        self
+    }
+}
+fn valid_rate(n: f64) -> f64 {
+    if (0.0..=1.0e15).contains(&n) {
+        n
+    } else {
+        f64::NAN
+    }
+}
+fn percentage(n: f64) -> f64 {
+    if (0.0..=100.).contains(&n) {
+        n
+    } else {
+        f64::NAN
+    }
+}
+fn observed_time() -> (SYSTEMTIME, Option<i32>) {
+    use windows_sys::Win32::System::Time::{SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime};
+    unsafe {
+        let (mut utc, mut local) = (zeroed(), zeroed());
+        GetSystemTime(&mut utc);
+        if SystemTimeToTzSpecificLocalTime(null(), &utc, &mut local) == 0 {
+            GetLocalTime(&mut local);
+            return (local, None);
+        }
+        let ticks = |t: &SYSTEMTIME| {
+            let mut ft: FILETIME = zeroed();
+            (SystemTimeToFileTime(t, &mut ft) != 0)
+                .then_some(((ft.dwHighDateTime as i64) << 32) | ft.dwLowDateTime as i64)
+        };
+        let offset = ticks(&local)
+            .zip(ticks(&utc))
+            .map(|(l, u)| ((l - u) / 600_000_000) as i32);
+        (local, offset)
+    }
 }
 impl Sample {
-    pub fn value(&self, i: usize) -> f64 {
-        match i {
-            0 => self.cpu,
-            1 => self.used / self.total * 100.,
-            2 => self.read + self.write,
-            3 => self.down + self.up,
-            _ => self.gpu,
+    pub fn reading(&self, i: usize) -> Reading {
+        let (v, source, unit, missing) = match i {
+            0 => (percentage(self.cpu), "GetSystemTimes", "%", Status::Error),
+            1 => (
+                percentage(self.used / self.total * 100.),
+                "GlobalMemoryStatusEx",
+                "%",
+                Status::Error,
+            ),
+            2 => (
+                valid_rate(self.read) + valid_rate(self.write),
+                "PDH PhysicalDisk",
+                "B/s",
+                self.disk_status,
+            ),
+            3 => (
+                valid_rate(self.down) + valid_rate(self.up),
+                "GetIfTable2Ex",
+                "B/s",
+                self.network_status,
+            ),
+            4 if self.gpu_enabled => (percentage(self.gpu), "NVIDIA NVML", "%", Status::Error),
+            4 => (f64::NAN, "NVIDIA NVML", "%", Status::Disabled),
+            _ => (f64::NAN, "unknown", "", Status::Unsupported),
+        };
+        let expired = self.expired && i < 5 && !(i == 4 && !self.gpu_enabled);
+        let pending = self.warming && matches!(i, 0 | 2 | 3);
+        let value = (!pending && !expired && v.is_finite()).then_some(v);
+        let status = if value.is_some() {
+            Status::Ok
+        } else if expired {
+            Status::Stale
+        } else if pending {
+            Status::Loading
+        } else {
+            missing
+        };
+        Reading {
+            value,
+            status,
+            source,
+            unit,
+            observed: self.tick,
+            valid_ms: u64::from(self.period_ms) * 3 + 1000,
         }
+    }
+    pub fn value(&self, i: usize) -> f64 {
+        self.reading(i).value.unwrap_or(f64::NAN)
+    }
+    pub fn channel_status(&self) -> Status {
+        match &self.channels {
+            Ok(_) => Status::Ok,
+            Err("Afterburner 未授予读取权限") => Status::Denied,
+            Err("Afterburner 读数已过期") => Status::Stale,
+            Err("未连接 MSI Afterburner" | "CPU 通道已断开") => Status::Disconnected,
+            Err("Afterburner 未启用逐核监控") => Status::Unsupported,
+            Err("正在读取 CPU 通道…" | "Afterburner 正在更新") => Status::Loading,
+            Err("CPU 通道未开启") => Status::Disabled,
+            Err(_) => Status::Error,
+        }
+    }
+    pub fn explain(&self, paused: bool) -> String {
+        let t = self.time;
+        let mut msg = format!(
+            "采样时间 {:02}:{:02}:{:02}   ·   间隔 {} ms{} \n",
+            t.wHour,
+            t.wMinute,
+            t.wSecond,
+            self.period_ms,
+            if paused {
+                "   ·   已暂停，以下为历史快照"
+            } else {
+                ""
+            }
+        );
+        let now = Instant::now();
+        for (i, name) in ["CPU 负载", "物理内存", "磁盘读写", "网络收发", "显卡负载"]
+            .iter()
+            .enumerate()
+        {
+            let r = self.reading(i);
+            let r = if paused { r } else { r.at(now) };
+            msg.push_str(&format!(
+                "\n{name}（{}） · {} · {}",
+                r.unit,
+                r.source,
+                r.status.reason()
+            ));
+        }
+        msg.push_str(&format!("\nCPU 负载与相对性能 · Windows PDH · {} 个逻辑处理器\n可选频率与温度 · MSI Afterburner · {}\n\n磁盘和网络显示双向合计。缺失值留空，实测零保留。\nGPU 监控可能唤醒独显。按 T 查看可选传感器。", self.native.rows.len(), self.channels.as_ref().map_or_else(|e|*e, |_|"已接收")));
+        msg
     }
 }
 pub fn push(h: &mut History, x: Sample) {
@@ -55,7 +252,27 @@ pub fn push(h: &mut History, x: Sample) {
     h.push_back(x);
 }
 pub fn csv(h: &History, mut out: impl Write) -> io::Result<()> {
-    out.write_all(b"\xEF\xBB\xBFlocal_time,cpu_percent,memory_percent,used_bytes,total_bytes,disk_read_Bps,disk_write_Bps,net_recv_Bps,net_send_Bps,gpu_percent,gpu_temp_C,vram_used_bytes\r\n")?;
+    out.write_all(b"\xEF\xBB\xBFlocal_time,cpu_percent,memory_percent,used_bytes,total_bytes,disk_read_Bps,disk_write_Bps,net_recv_Bps,net_send_Bps,gpu_percent,gpu_temp_C,vram_used_bytes,cpu_max_channel_mhz,gpu_core_mhz,gpu_memory_mhz,gpu_power_W,pagefile_percent,ram_configured_MT_s,cpu_temp_C,cpu_core_V,gpu_core_V,ram_read_Bps,ram_write_Bps,gpu_fan_target_percent,vram_total_bytes,pages_in_per_sec,pages_out_per_sec,mahm_unix_s,cpu_max_channel_C,cpu_power_W")?;
+    let count = h
+        .iter()
+        .filter_map(|s| s.channels.as_ref().ok()?.rows.last().map(|r| r.id))
+        .max()
+        .unwrap_or(0);
+    for n in 1..=count {
+        write!(out, ",cpu{n}_mhz,cpu{n}_C")?;
+    }
+    out.write_all(b",schema_version,utc_offset_min,sample_interval_ms,gap,cpu_status,memory_status,disk_status,network_status,gpu_status,mahm_status,win_zone_max_C")?;
+    let ids: std::collections::BTreeSet<_> = h
+        .iter()
+        .flat_map(|s| s.native.rows.iter().map(|r| r.id))
+        .collect();
+    for (group, index) in &ids {
+        write!(
+            out,
+            ",win_cpu_{group}_{index}_load_pct,win_cpu_{group}_{index}_performance_pct"
+        )?;
+    }
+    out.write_all(b"\r\n")?;
     for s in h {
         let t = s.time;
         write!(
@@ -64,7 +281,7 @@ pub fn csv(h: &History, mut out: impl Write) -> io::Result<()> {
             t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds
         )?;
         for (i, v) in [
-            s.cpu,
+            s.value(0),
             s.value(1),
             s.used,
             s.total,
@@ -72,19 +289,80 @@ pub fn csv(h: &History, mut out: impl Write) -> io::Result<()> {
             s.write,
             s.down,
             s.up,
-            s.gpu,
+            s.value(4),
             s.temp,
             s.vram,
+            s.cpu_mhz,
+            s.gpu_mhz,
+            s.gpu_mem_mhz,
+            s.gpu_watts,
+            s.pagefile_pct,
+            s.ram_configured_mt,
+            s.advanced.cpu_temp,
+            s.advanced.cpu_volts,
+            s.advanced.gpu_volts,
+            s.advanced.ram_read_bps,
+            s.advanced.ram_write_bps,
+            s.fan_pct,
+            s.vram_total,
+            s.pages_in,
+            s.pages_out,
+            s.channels.as_ref().map_or(f64::NAN, |r| r.stamp as f64),
+            s.channels.as_ref().map_or(f64::NAN, |r| r.hottest()),
+            s.channels
+                .as_ref()
+                .ok()
+                .and_then(|r| r.power)
+                .map_or(f64::NAN, f64::from),
         ]
         .iter()
         .enumerate()
         {
             out.write_all(b",")?;
             if v.is_finite() {
-                if i < 2 {
+                if i < 2 || matches!(i, 11 | 14 | 15 | 17..=19 | 27..=28) {
                     write!(out, "{v:.2}")?
                 } else {
                     write!(out, "{v:.0}")?
+                }
+            }
+        }
+        let mut channels = s
+            .channels
+            .as_ref()
+            .ok()
+            .map(|p| p.rows.as_slice())
+            .unwrap_or_default()
+            .iter()
+            .peekable();
+        for n in 1..=count {
+            let row = channels.next_if(|r| r.id == n);
+            for v in [row.and_then(|r| r.clock), row.and_then(|r| r.temperature)] {
+                out.write_all(b",")?;
+                if let Some(value) = v {
+                    write!(out, "{value}")?;
+                }
+            }
+        }
+        write!(out, ",2,")?;
+        if let Some(offset) = s.offset_minutes {
+            write!(out, "{offset}")?;
+        }
+        write!(out, ",{},{}", s.period_ms, u8::from(s.gap))?;
+        for i in 0..5 {
+            write!(out, ",{}", s.reading(i).status.code())?;
+        }
+        write!(out, ",{},", s.channel_status().code())?;
+        if let Some(t) = s.native.hottest_zone {
+            write!(out, "{t:.2}")?;
+        }
+        let mut native = s.native.rows.iter().peekable();
+        for key in &ids {
+            let row = native.next_if(|r| r.id == *key);
+            for v in [row.and_then(|r| r.load), row.and_then(|r| r.performance)] {
+                out.write_all(b",")?;
+                if let Some(v) = v {
+                    write!(out, "{v:.3}")?;
                 }
             }
         }
@@ -126,27 +404,43 @@ fn links() -> Option<Vec<Link>> {
     }
 }
 fn traffic(old: &[Link], new: &[Link], dt: f64) -> (f64, f64) {
+    let missing = (f64::NAN, f64::NAN);
+    if !dt.is_finite() || dt <= 0. || old.len() != new.len() || new.is_empty() {
+        return missing;
+    }
     let (mut rx, mut tx) = (0., 0.);
     for &(id, a, b) in new {
-        if let Some(&(_, x, y)) = old.iter().find(|v| v.0 == id) {
-            rx += a.saturating_sub(x) as f64;
-            tx += b.saturating_sub(y) as f64;
-        }
+        let Some(&(_, x, y)) = old.iter().find(|v| v.0 == id) else {
+            return missing;
+        };
+        let (Some(r), Some(t)) = (a.checked_sub(x), b.checked_sub(y)) else {
+            return missing;
+        };
+        rx += r as f64;
+        tx += t as f64;
     }
-    (rx / dt, tx / dt)
+    (valid_rate(rx / dt), valid_rate(tx / dt))
 }
-struct Disk {
+// pdh.h: keep percentages above 100% when the processor boosts.
+pub(crate) const PDH_FMT_NOCAP100: u32 = 0x0000_8000;
+struct Counters {
     query: isize,
     read: isize,
     write: isize,
+    pagefile: isize,
+    pages_in: isize,
+    pages_out: isize,
 }
-impl Disk {
+impl Counters {
     fn new() -> Self {
         unsafe {
             let mut d = Self {
                 query: 0,
                 read: 0,
                 write: 0,
+                pagefile: 0,
+                pages_in: 0,
+                pages_out: 0,
             };
             if PdhOpenQueryW(null(), 0, &mut d.query) == 0 {
                 PdhAddEnglishCounterW(
@@ -161,20 +455,33 @@ impl Disk {
                     0,
                     &mut d.write,
                 );
+
+                for (path, counter) in [
+                    (w!("\\Memory\\Pages Input/sec"), &mut d.pages_in),
+                    (w!("\\Memory\\Pages Output/sec"), &mut d.pages_out),
+                    (w!("\\Paging File(_Total)\\% Usage"), &mut d.pagefile),
+                ] {
+                    PdhAddEnglishCounterW(d.query, path, 0, counter);
+                }
                 PdhCollectQueryData(d.query);
             }
             d
         }
     }
-    fn get(&self) -> (f64, f64) {
+    fn get(&self) -> (f64, f64, f64, f64, f64) {
         unsafe {
             if self.query == 0 || PdhCollectQueryData(self.query) != 0 {
-                return (f64::NAN, f64::NAN);
+                return (f64::NAN, f64::NAN, f64::NAN, f64::NAN, f64::NAN);
             }
             let value = |c| {
                 let mut v: PDH_FMT_COUNTERVALUE = zeroed();
                 if c != 0
-                    && PdhGetFormattedCounterValue(c, PDH_FMT_DOUBLE, null_mut(), &mut v) == 0
+                    && PdhGetFormattedCounterValue(
+                        c,
+                        PDH_FMT_DOUBLE | PDH_FMT_NOCAP100,
+                        null_mut(),
+                        &mut v,
+                    ) == 0
                     && v.CStatus <= 1
                 {
                     v.Anonymous.doubleValue
@@ -182,11 +489,17 @@ impl Disk {
                     f64::NAN
                 }
             };
-            (value(self.read), value(self.write))
+            (
+                value(self.read),
+                value(self.write),
+                value(self.pagefile),
+                value(self.pages_in),
+                value(self.pages_out),
+            )
         }
     }
 }
-impl Drop for Disk {
+impl Drop for Counters {
     fn drop(&mut self) {
         if self.query != 0 {
             unsafe {
@@ -199,6 +512,8 @@ impl Drop for Disk {
 // NVML is optional. Resolve only the stable v1 structure layouts from System32.
 type Device = *mut c_void;
 type Shutdown = unsafe extern "C" fn() -> i32;
+type Clock = unsafe extern "C" fn(Device, u32, *mut u32) -> i32;
+type DeviceValue = unsafe extern "C" fn(Device, *mut u32) -> i32;
 struct Gpu {
     module: HMODULE,
     device: Device,
@@ -206,6 +521,9 @@ struct Gpu {
     util: unsafe extern "C" fn(Device, *mut [u32; 2]) -> i32,
     temp: unsafe extern "C" fn(Device, u32, *mut u32) -> i32,
     memory: unsafe extern "C" fn(Device, *mut [u64; 3]) -> i32,
+    clock: Option<Clock>,
+    power: Option<DeviceValue>,
+    fan: Option<DeviceValue>,
 }
 impl Gpu {
     fn open() -> Option<Self> {
@@ -227,8 +545,16 @@ impl Gpu {
                     "nvmlDeviceGetHandleByIndex_v2",
                     unsafe extern "C" fn(u32, *mut Device) -> i32
                 );
+                let clock = GetProcAddress(m, c"nvmlDeviceGetClockInfo".as_ptr().cast())
+                    .map(|f| std::mem::transmute::<_, Clock>(f));
+                let power = GetProcAddress(m, c"nvmlDeviceGetPowerUsage".as_ptr().cast())
+                    .map(|f| std::mem::transmute::<_, DeviceValue>(f));
                 let mut gpu = std::mem::ManuallyDrop::new(Self {
                     module: m,
+                    clock,
+                    power,
+                    fan: GetProcAddress(m, c"nvmlDeviceGetFanSpeed".as_ptr().cast())
+                        .map(|f| std::mem::transmute::<_, DeviceValue>(f)),
                     device: null_mut(),
                     shutdown: proc!("nvmlShutdown", Shutdown),
                     util: proc!(
@@ -259,7 +585,7 @@ impl Gpu {
             result
         }
     }
-    fn read(&self) -> (f64, f64, f64) {
+    fn read(&self) -> [f64; 8] {
         unsafe {
             let (mut u, mut t, mut m) = ([0; 2], 0, [0; 3]);
             let a = if (self.util)(self.device, &mut u) == 0 {
@@ -277,7 +603,28 @@ impl Gpu {
             } else {
                 f64::NAN
             };
-            (a, b, c)
+            let clock = |kind| {
+                let mut mhz = 0;
+                self.clock
+                    .filter(|get| get(self.device, kind, &mut mhz) == 0 && mhz > 0)
+                    .map_or(f64::NAN, |_| f64::from(mhz))
+            };
+            let mut mw = 0;
+            let watts = self
+                .power
+                .filter(|get| get(self.device, &mut mw) == 0)
+                .map_or(f64::NAN, |_| f64::from(mw) / 1000.);
+            let mut speed = 0;
+            let fan = self
+                .fan
+                .filter(|get| get(self.device, &mut speed) == 0)
+                .map_or(f64::NAN, |_| f64::from(speed));
+            let capacity = if c.is_finite() && m[0] > 0 {
+                m[0] as f64
+            } else {
+                f64::NAN
+            };
+            [a, b, c, clock(0), clock(2), watts, fan, capacity]
         }
     }
 }
@@ -290,26 +637,38 @@ impl Drop for Gpu {
     }
 }
 pub struct Monitor {
+    channels: Option<crate::cpu_channels::Source>,
+    primed: bool,
     cpu: Option<Cpu>,
     last: Instant,
     net: Option<Vec<Link>>,
-    disk: Disk,
+    counters: Counters,
+    native: crate::windows_cpu::Source,
+    gpu_requested: bool,
     gpu: Option<Gpu>,
 }
 impl Monitor {
     pub fn new() -> Self {
         Self {
-            disk: Disk::new(),
+            counters: Counters::new(),
+            channels: None,
+            primed: false,
             cpu: cpu_times(),
             net: links(),
             last: Instant::now(),
+            native: crate::windows_cpu::Source::new(),
+            gpu_requested: false,
             gpu: None,
         }
     }
     pub fn enabled(&self) -> bool {
         self.gpu.is_some()
     }
+    pub fn gpu_requested(&self) -> bool {
+        self.gpu_requested
+    }
     pub fn toggle_gpu(&mut self) -> bool {
+        self.gpu_requested = !self.enabled();
         if self.enabled() {
             self.gpu = None;
             true
@@ -318,20 +677,89 @@ impl Monitor {
             self.enabled()
         }
     }
+    // Mask stale data on a display copy only. CSV and chart history keep the original observations.
+    pub fn display(&self, sample: &Sample, paused: bool) -> Sample {
+        let mut s = sample.clone();
+        if paused {
+            return s;
+        }
+        s.expired = s.tick.elapsed().as_millis() > u128::from(s.period_ms) * 3 + 1000;
+        if s.expired {
+            s.read = f64::NAN;
+            s.write = f64::NAN;
+            s.down = f64::NAN;
+            s.up = f64::NAN;
+            s.used = f64::NAN;
+            s.total = f64::NAN;
+            s.pages_in = f64::NAN;
+            s.pages_out = f64::NAN;
+            s.pagefile_pct = f64::NAN;
+            s.native = Default::default();
+        }
+        if !self.enabled() || s.expired {
+            s.gpu_enabled = self.enabled();
+            s.gpu = f64::NAN;
+            s.temp = f64::NAN;
+            s.gpu_mhz = f64::NAN;
+            s.gpu_mem_mhz = f64::NAN;
+            s.gpu_watts = f64::NAN;
+            s.vram = f64::NAN;
+            s.fan_pct = f64::NAN;
+            s.vram_total = f64::NAN;
+        }
+        if let Some(source) = &self.channels {
+            if let Err(reason) = source.latest() {
+                s.channels = Err(reason);
+            } else if s.tick.elapsed() > std::time::Duration::from_secs(5) {
+                s.channels = Err("Afterburner 读数已过期");
+            } else if let Ok(frame) = &s.channels {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs();
+                if now.abs_diff(u64::from(frame.stamp)) > 5 || u64::from(frame.stamp) > now + 2 {
+                    s.channels = Err("Afterburner 读数已过期");
+                }
+            }
+        } else {
+            s.channels = Err("CPU 通道未开启");
+        }
+        if s.channels.is_err() {
+            s.cpu_mhz = f64::NAN;
+        }
+        s
+    }
+    pub fn set_channels(&mut self, enabled: bool) {
+        if enabled != self.channels.is_some() {
+            self.channels = enabled.then(crate::cpu_channels::Source::new);
+        }
+    }
+    pub fn channels_enabled(&self) -> bool {
+        self.channels.is_some()
+    }
     pub fn reset(&mut self) {
+        self.primed = false;
         self.cpu = cpu_times();
         self.net = links();
-        self.disk.get();
+        self.counters.get();
         self.last = Instant::now();
     }
     pub fn sample(&mut self) -> Sample {
+        self.sample_at(1000)
+    }
+    pub fn sample_at(&mut self, period_ms: u32) -> Sample {
         let tick = Instant::now();
-        let dt = tick.duration_since(self.last).as_secs_f64().max(0.001);
+        let elapsed = tick.saturating_duration_since(self.last);
+        let dt = elapsed.as_secs_f64();
+        let gap = elapsed.as_millis() > u128::from(period_ms) * 3 + 1000;
+        let warming = !self.primed || gap;
+        self.primed = true;
         self.last = tick;
         let now = cpu_times();
         let cpu = self
             .cpu
             .zip(now)
+            .filter(|_| !warming)
             .and_then(|(a, b)| busy(a, b))
             .unwrap_or(f64::NAN);
         self.cpu = now;
@@ -340,19 +768,40 @@ impl Monitor {
             .net
             .as_ref()
             .zip(next.as_ref())
+            .filter(|_| !warming)
             .map(|(a, b)| traffic(a, b, dt))
             .unwrap_or((f64::NAN, f64::NAN));
+        let network_status = match (&self.net, &next) {
+            (_, None) => Status::Error,
+            (_, Some(v)) if v.is_empty() => Status::Disconnected,
+            (None, Some(_)) => Status::Loading,
+            _ => Status::Reset,
+        };
         self.net = next;
-        let (read, write) = self.disk.get();
-        let (gpu, temp, vram) =
-            self.gpu
-                .as_ref()
-                .map(Gpu::read)
-                .unwrap_or((f64::NAN, f64::NAN, f64::NAN));
+        let (read, write, pagefile_pct, pages_in, pages_out) = self.counters.get();
+        let disk_status = if self.counters.read == 0 || self.counters.write == 0 {
+            Status::Unsupported
+        } else {
+            Status::Error
+        };
+        let rate = |v| if warming { f64::NAN } else { valid_rate(v) };
+        let (read, write, pages_in, pages_out) =
+            (rate(read), rate(write), rate(pages_in), rate(pages_out));
+        let pagefile_pct = percentage(pagefile_pct);
+        let channels = self
+            .channels
+            .as_ref()
+            .map_or(Err("CPU 通道未开启"), |c| c.latest());
+        let cpu_mhz = channels.as_ref().map_or(f64::NAN, |r| r.max_clock());
+        let [gpu, temp, vram, gpu_mhz, gpu_mem_mhz, gpu_watts, fan_pct, vram_total] =
+            self.gpu.as_ref().map(Gpu::read).unwrap_or([f64::NAN; 8]);
         unsafe {
             let mut mem: MEMORYSTATUSEX = zeroed();
             mem.dwLength = std::mem::size_of_val(&mem) as u32;
-            let (used, total) = if GlobalMemoryStatusEx(&mut mem) != 0 {
+            let (used, total) = if GlobalMemoryStatusEx(&mut mem) != 0
+                && mem.ullTotalPhys > 0
+                && mem.ullAvailPhys <= mem.ullTotalPhys
+            {
                 (
                     (mem.ullTotalPhys - mem.ullAvailPhys) as f64,
                     mem.ullTotalPhys as f64,
@@ -360,11 +809,17 @@ impl Monitor {
             } else {
                 (f64::NAN, f64::NAN)
             };
-            let mut time = zeroed();
-            GetLocalTime(&mut time);
+            let (time, offset_minutes) = observed_time();
             Sample {
                 tick,
-                gap: false,
+                gap,
+                offset_minutes,
+                period_ms,
+                expired: false,
+                warming,
+                gpu_enabled: self.enabled(),
+                network_status,
+                disk_status,
                 time,
                 cpu,
                 used,
@@ -373,9 +828,22 @@ impl Monitor {
                 write,
                 down,
                 up,
-                gpu,
+                gpu: percentage(gpu),
                 temp,
                 vram,
+                native: self.native.sample(warming),
+                cpu_mhz,
+                channels,
+                gpu_mhz,
+                gpu_mem_mhz,
+                gpu_watts,
+                fan_pct: percentage(fan_pct),
+                vram_total,
+                pages_in,
+                pages_out,
+                pagefile_pct,
+                ram_configured_mt: f64::NAN,
+                advanced: Default::default(),
             }
         }
     }
@@ -384,6 +852,188 @@ impl Monitor {
 mod tests {
     use super::*;
     #[test]
+    fn lost_baseline_is_not_silence() {
+        let old = [(1, 100, 60)];
+        for new in [
+            vec![],
+            vec![(2, 100, 60)],
+            vec![(1, 0, 4)],
+            vec![(1, 101, 61), (2, 0, 0)],
+        ] {
+            let (rx, tx) = traffic(&old, &new, 1.);
+            assert!(
+                rx.is_nan() && tx.is_nan(),
+                "invalid link set {new:?} => {rx}/{tx}"
+            );
+        }
+        assert_eq!(traffic(&old, &old, 1.), (0., 0.));
+        for dt in [0., -1., f64::INFINITY, f64::NAN] {
+            assert!(traffic(&old, &[(1, 110, 70)], dt).0.is_nan());
+        }
+    }
+    #[test]
+    fn first_frame_and_csv_agree() {
+        let s = Monitor::new().sample();
+        assert!([
+            s.cpu,
+            s.read,
+            s.write,
+            s.down,
+            s.up,
+            s.pages_in,
+            s.pages_out
+        ]
+        .iter()
+        .all(|v| v.is_nan()));
+        assert!(s.value(99).is_nan());
+        let mut out = vec![];
+        csv(&History::from([s]), &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let mut lines = text.lines();
+        let columns: Vec<_> = lines.next().unwrap().split(',').collect();
+        let row: Vec<_> = lines.next().unwrap().split(',').collect();
+        assert_eq!(columns.len(), row.len());
+        for key in [
+            "cpu_percent",
+            "disk_read_Bps",
+            "net_send_Bps",
+            "gpu_percent",
+        ] {
+            assert_eq!(row[columns.iter().position(|&c| c == key).unwrap()], "");
+        }
+        assert_eq!(
+            row[columns.iter().position(|&c| c == "cpu_status").unwrap()],
+            "loading"
+        );
+        assert_eq!(
+            row[columns.iter().position(|&c| c == "gpu_status").unwrap()],
+            "disabled"
+        );
+        assert!(
+            row[columns.iter().position(|&c| c == "utc_offset_min").unwrap()]
+                .parse::<i32>()
+                .is_ok()
+        );
+    }
+    #[test]
+    fn zero_stays_zero_and_history_does_not_age() {
+        let mut s = Monitor::new().sample_at(100);
+        s.warming = false;
+        s.cpu = 0.;
+        s.used = 0.;
+        s.total = 4096.;
+        s.down = 0.;
+        s.up = 0.;
+        s.channels = Err("Afterburner 未授予读取权限");
+        assert_eq!(s.channel_status(), Status::Denied);
+        assert_eq!(
+            s.reading(0)
+                .at(s.tick + std::time::Duration::from_millis(1300))
+                .value,
+            Some(0.)
+        );
+        let stale = s
+            .reading(0)
+            .at(s.tick + std::time::Duration::from_millis(1301));
+        assert_eq!((stale.status, stale.value), (Status::Stale, None));
+        assert_eq!(s.value(0), 0.);
+        assert_eq!(s.value(1), 0.);
+        assert_eq!(s.value(3), 0.);
+        let mut out = vec![];
+        csv(&History::from([s]), &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let mut lines = text.lines();
+        let keys: Vec<_> = lines.next().unwrap().split(',').collect();
+        let values: Vec<_> = lines.next().unwrap().split(',').collect();
+        for key in [
+            "cpu_percent",
+            "memory_percent",
+            "net_recv_Bps",
+            "net_send_Bps",
+        ] {
+            assert_eq!(
+                values[keys.iter().position(|&k| k == key).unwrap()].parse::<f64>(),
+                Ok(0.)
+            );
+        }
+        assert_eq!(
+            values[keys.iter().position(|&k| k == "mahm_status").unwrap()],
+            "permission_denied"
+        );
+    }
+    #[test]
+    fn resets_and_invalid_values_are_gaps() {
+        let mut m = Monitor::new();
+        let mut s = m.sample();
+        assert_eq!(s.channel_status(), Status::Disabled);
+        s.warming = false;
+        for bad in [-1., 101., f64::MAX, f64::INFINITY, f64::NAN] {
+            s.cpu = bad;
+            assert!(s.reading(0).value.is_none());
+        }
+        for bad in [-1., f64::MAX, f64::INFINITY, f64::NAN] {
+            assert!(valid_rate(bad).is_nan());
+        }
+        s.channels = Err("unrecognized provider response");
+        assert_eq!(s.channel_status(), Status::Error);
+        m.last = Instant::now() - std::time::Duration::from_secs(8);
+        let wake = m.sample_at(100);
+        assert!(wake.gap && wake.value(0).is_nan() && wake.value(3).is_nan());
+        m.reset();
+        let resumed = m.sample_at(100);
+        assert_eq!(resumed.reading(2).status, Status::Loading);
+        assert!(resumed.explain(true).contains("已暂停"));
+    }
+    #[test]
+    fn live_expiry_preserves_paused_and_exported_snapshots() {
+        let mut m = Monitor::new();
+        let mut sample = m.sample_at(100);
+        sample.tick = Instant::now() - std::time::Duration::from_secs(3);
+        sample.warming = false;
+        sample.cpu = 17.;
+        sample.read = 20.;
+        sample.native.hottest_zone = Some(62.);
+        assert_eq!(m.display(&sample, true).native.hottest_zone, Some(62.));
+        assert!(m.display(&sample, false).native.hottest_zone.is_none());
+        let live = m.display(&sample, false);
+        assert_eq!(live.reading(0).status, Status::Stale);
+        assert!(live.value(0).is_nan() && live.read.is_nan());
+        assert_eq!(m.display(&sample, true).value(0), 17.);
+        assert_eq!(sample.read, 20.);
+    }
+    #[test]
+    fn windows_columns_are_independent_and_follow_instance_ids() {
+        use crate::windows_cpu::Row;
+        let mut first = Monitor::new().sample();
+        let mut next = first.clone();
+        first.native.rows = vec![Row {
+            id: (1, 0),
+            load: Some(0.),
+            performance: Some(157.),
+        }]
+        .into();
+        next.native.rows = vec![Row {
+            id: (0, 2),
+            load: Some(9.),
+            performance: None,
+        }]
+        .into();
+        next.native.hottest_zone = Some(75.5);
+        let mut buf = vec![];
+        csv(&History::from([first, next]), &mut buf).unwrap();
+        let text = String::from_utf8(buf).unwrap();
+        let records: Vec<Vec<&str>> = text.lines().map(|l| l.split(',').collect()).collect();
+        let column = |name: &str| records[0].iter().position(|v| *v == name).unwrap();
+        assert!(records.iter().all(|r| r.len() == records[0].len()));
+        assert_eq!(records[1][column("win_cpu_1_0_load_pct")], "0.000");
+        assert_eq!(records[1][column("win_cpu_1_0_performance_pct")], "157.000");
+        assert_eq!(records[1][column("win_cpu_0_2_load_pct")], "");
+        assert_eq!(records[2][column("win_cpu_1_0_load_pct")], "");
+        assert_eq!(records[2][column("win_zone_max_C")], "75.50");
+        assert_eq!(records[2][column("cpu_temp_C")], "");
+        assert_eq!(records[1][column("cpu_max_channel_mhz")], "");
+    }
+    #[test]
     fn cpu_math() {
         assert_eq!(busy((10, 50), (40, 90)), Some(25.));
         assert_eq!(busy((10, 50), (40, 50)), None);
@@ -391,13 +1041,16 @@ mod tests {
     }
     #[test]
     fn interfaces_reset_and_hotplug() {
+        // A removed adapter and a reset are discontinuities in the total.
+        let rates = traffic(
+            &[(1, 100, 60), (2, 1, 1)],
+            &[(1, 120, 1), (3, 999, 999)],
+            2.,
+        );
+        assert!(rates.0.is_nan() && rates.1.is_nan());
         assert_eq!(
-            traffic(
-                &[(1, 100, 60), (2, 1, 1)],
-                &[(1, 120, 1), (3, 999, 999)],
-                2.
-            ),
-            (10., 0.)
+            traffic(&[(1, 100, 60), (2, 1, 1)], &[(2, 5, 2), (1, 120, 61)], 2.),
+            (12., 1.)
         );
     }
     #[test]
@@ -415,9 +1068,10 @@ mod tests {
         let s = String::from_utf8(buf).unwrap();
         assert!(s.starts_with('\u{feff}'));
         assert_eq!(s.lines().count(), LIMIT + 1);
-        assert!(s
-            .lines()
-            .skip(1)
-            .all(|l| l.split(',').count() == 12 && l.ends_with(",,,") && !l.contains("NaN")));
+        let columns = s.lines().next().unwrap().split(',').count();
+        assert!(columns >= 30);
+        assert!(s.lines().skip(1).all(|l| l.split(',').count() == columns
+            && l.split(',').skip(9).take(3).all(str::is_empty)
+            && !l.contains("NaN")));
     }
 }

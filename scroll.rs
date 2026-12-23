@@ -5,6 +5,7 @@ pub const TRACK: f32 = 974.;
 pub struct Scroll {
     pub pos: f32,
     target: f32,
+    last: Option<std::time::Instant>,
     drag: Option<f32>,
     top: f32,
     height: f32,
@@ -27,17 +28,30 @@ impl Scroll {
     pub fn jump(&mut self, v: f32) {
         self.pos = v.clamp(0., self.max());
         self.target = self.pos;
+        self.last = None;
     }
     pub fn by(&mut self, d: f32, animate: bool) {
         self.target = (self.target + d).clamp(0., self.max());
         if !animate {
-            self.pos = self.target
+            self.finish();
+        } else {
+            self.last.get_or_insert_with(std::time::Instant::now);
         }
     }
+    pub fn finish(&mut self) {
+        self.pos = self.target;
+        self.last = None;
+    }
     pub fn advance(&mut self) -> bool {
-        self.pos += (self.target - self.pos) * 0.36;
+        let Some(last) = self.last else {
+            return false;
+        };
+        let now = std::time::Instant::now();
+        self.last = Some(now);
+        let dt = now.duration_since(last).as_secs_f32();
+        self.pos += (self.target - self.pos) * (1. - (-dt / 0.052).exp());
         if (self.pos - self.target).abs() < 0.4 {
-            self.pos = self.target;
+            self.finish();
             false
         } else {
             true
