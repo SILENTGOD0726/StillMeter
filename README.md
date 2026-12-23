@@ -1,100 +1,157 @@
 <p align="center">
-  <img src="docs/images/stillmeter-cover.png" width="100%" alt="StillMeter · Windows 本地性能监视器">
+<picture>
+  <source media="(max-width: 560px)" srcset="docs/images/stillmeter-compact.jpg">
+  <img src="docs/images/stillmeter-landscape.jpg" width="100%" alt="StillMeter · Windows 性能监视器。主窗口显示五项资源的实时曲线与最近一分钟的 CPU 负载。">
+</picture>
 </p>
 
-**StillMeter** 是一款轻量的 Windows 性能监视器。它在同一个窗口里显示 CPU、内存、磁盘、网络和 GPU 的实时变化，并保留最近一段时间的曲线。即使卡顿只持续了几秒，你也能回看当时的负载，找到值得排查的地方。
+**StillMeter** 是一款轻量的 Windows 桌面性能监视器。打开就能看到 CPU、内存、磁盘、网络和 GPU 的实时变化。平时把它放在屏幕一角，遇到卡顿就暂停曲线，对照刚才那几秒里各项资源的变化。
 
 <p align="center">
-  <a href="https://github.com/SILENTGOD0726/StillMeter/releases/download/v3.0.0-preview.1/StillMeter-3.0.0-Setup.exe"><strong>下载 StillMeter 3.0 预览版（Windows x64 安装包）</strong></a>
+  <a href="https://github.com/SILENTGOD0726/StillMeter/releases/download/v3.0.0-preview.1/StillMeter-3.0.0-Setup.exe"><img src="docs/images/download-win.png" width="340" alt="下载 StillMeter 3.0 预览版 Windows x64 安装包"></a>
+  <br>
+  <sub>v3.0.0 预览版　·　499 KiB　·　未签名</sub>
 </p>
 
-![StillMeter 主窗口，左侧是五项资源的实时读数，右侧是处理器最近一分钟的负载曲线](docs/images/overview-v3.png)
+## 卡顿过去了，曲线还在
 
-## 回看卡顿发生的那几秒
+游戏画面停了一下，等你切回桌面，任务管理器里的数字可能已经恢复正常。只要 StillMeter 当时正在采样，你就能把鼠标移到曲线上，查看那一刻的读数。
 
-游戏突然掉帧，切回桌面时，CPU 占用可能已经恢复正常。StillMeter 会保留刚才的采样。把鼠标移到曲线的尖峰上，就能读出当时的数值，再切换到磁盘或 GPU，查看同一时刻其他资源的变化。
+![一分钟的实机记录。CPU 当前负载 60.5%，一分钟平均值 35.1%，指针指向此前 80.9% 的峰值。](docs/images/cpu-history.jpg)
 
-主图可切换最近 **1、5 或 15 分钟**。默认每秒采样一次，观察短时波动时，最快可调至 100 毫秒。按下空格可以暂停曲线，方便逐项查看。
+这段记录里，CPU 当前占用 **60.5%**，过去一分钟平均只有 **35.1%**。沿着曲线往回看，几秒前它一度达到 **80.9%**。如果只看当前读数，就会错过这次持续很短的波动。
 
-## 从整机负载看到具体进程
+按下空格暂停，曲线就会停在原处。按 <kbd>1</kbd> 到 <kbd>5</kbd> 依次切换处理器、内存、磁盘、网络和显卡，对照同一时刻的变化。主图可以在 **1 分钟、5 分钟和 15 分钟**之间切换，既能看清一次尖峰，也能观察内存是否在缓慢增长。
 
-按 <kbd>P</kbd> 打开程序占用，按 CPU、内存或 I/O 排序，找出此刻最忙的程序。进程列表约每两秒刷新一次，只显示当前占用。
+## 哪个程序在忙，哪个核心最吃力
 
-有时 CPU 总占用并不高，其中一个逻辑处理器却已满载。按 <kbd>C</kbd> 展开逻辑处理器视图，就能对比各个处理器的负载和相对性能。底色会标出当前最忙的一项。
+**查程序**　按 <kbd>P</kbd> 打开程序占用。渲染时看 CPU，工程越开越慢时看内存，遇到磁盘繁忙则分别按读取或写入排序。切换到「窗口程序」，还可以把范围缩小到有窗口的应用。
 
-![逻辑处理器视图，逐项显示负载和相对性能，并突出显示当前最忙的处理器](docs/images/processors-v3.png)
+**看处理器**　按 <kbd>C</kbd> 展开每个逻辑处理器的负载。CPU 总占用有时会掩盖各个核心之间的差异，浅绿色底色会标出当前最忙的一项。
 
-## 工作时留在屏幕一角
+![同一时刻 CPU 总负载为 60.5%，16 个逻辑处理器中 CPU 10 的负载最高，达到 88.4%。](docs/images/logical-cpu.jpg)
 
-写代码、剪视频或运行游戏时，可以把主窗口缩成迷你窗，也可以让监控面板停靠在屏幕边缘。暂时不需要看曲线时，收到系统托盘即可继续采样。
+同一次采样里，最忙的 **CPU 10** 达到了 **88.4%**，比整机高出 **27.9 个百分点**。如果总占用一直不高，应用却频繁卡顿，就值得看看负载是否集中在少数几个逻辑处理器上。
 
-| 迷你窗 | 侧边浮窗 | 收到托盘 | 恢复窗口 |
-| :---: | :---: | :---: | :---: |
-| <kbd>M</kbd> | <kbd>D</kbd> | <kbd>K</kbd> | 单击托盘图标 |
+进程列表约每两秒刷新一次，显示的是当前占用。要定位具体程序，最好在问题仍然出现时打开列表。历史曲线保留的是整机指标，无法从过去的一次尖峰反查进程名。
+
+## 给正在做的事留出屏幕
+
+写代码时，可能只想瞄一眼内存还够不够。等一段视频导出时，可能更关心显卡负载、温度和磁盘写入。StillMeter 提供两种紧凑视图，随时可以切回主窗口。
+
+![同一次采样下的两种窗口。左侧迷你窗显示 CPU、内存和 GPU，右侧浮窗显示五组实时读数与小曲线。](docs/images/desktop-modes.jpg)
+
+- **迷你窗**　按 <kbd>M</kbd> 将读数收成一行。开启 GPU 监控时显示 CPU、内存和 GPU，关闭后第三项改为网络速率。
+- **侧边浮窗**　按 <kbd>D</kbd> 把面板停靠在屏幕边缘。在传感器页可以选择显示器、停靠方向、是否置顶，以及要保留的指标组。
+- **系统托盘**　按 <kbd>K</kbd> 收起窗口，采样继续。单击托盘图标恢复主窗口，右键可暂停、继续或退出。
 
 <details>
-<summary>观看界面演示</summary>
+<summary><strong>观看操作演示</strong>　从实时曲线切换到传感器和逻辑处理器</summary>
 
-![StillMeter 在内存、CPU、GPU、传感器和逻辑处理器视图之间切换](docs/images/navigation-v3.gif)
+![StillMeter 在内存、CPU、GPU、传感器和逻辑处理器之间切换的实机演示，已放慢播放。](docs/images/navigation-v3.gif)
+
+切换页面和时间范围时，选中项会随之移动。关闭 Windows 动画效果后，界面直接切换。
 
 </details>
 
-## 对比两次运行的表现
+## 读懂温度、功耗和显存
 
-想知道调整画质、换用编码器或关闭后台程序有没有效果，可以分别记录两次相同的操作。按 <kbd>Ctrl</kbd> + <kbd>S</kbd> 导出 CSV，在表格里对照两次运行的峰值和持续时间。只需要分享当前画面时，按 <kbd>F12</kbd> 即可保存 PNG。
+按 <kbd>T</kbd> 打开传感器面板。这里把处理器、内存、显卡、磁盘、网络和内存分页放在同一屏，方便把不同部件的状态放在一起看。
 
-StillMeter 最多保留 3,600 条采样。默认间隔下约为一小时，调至 100 毫秒时约为六分钟。CSV 包含当前保留的全部样本。读数缺失时，曲线会断开，导出的单元格也会留空，方便与真实的零值区分。
+![传感器面板实机截图。显卡负载 99.0%，显存占用 7.10 GiB，温度 71.0 °C，功耗 145.7 W。](docs/images/sensor-panel.png)
 
-## 硬件支持
+例如上图的显卡负载是 **99.0%**，显存用了 **7.10 / 8.0 GiB**。前者表示 GPU 在采样期间有多忙，后者表示已经占用了多少显存。判断调低纹理质量有没有帮助时，可以重点对照显存用量，再观察卡顿是否改善。
 
-日常监控可离线使用，无需安装 MSI Afterburner。按 <kbd>T</kbd> 打开传感器面板，按 <kbd>F1</kbd> 查看各项数据的来源和状态。
+| 想了解什么 | 在哪里看 | 如何理解 |
+| :--- | :--- | :--- |
+| 处理器是否在加速 | CPU 详情里的相对性能 | 以标称性能为 100%，加速时可以更高，不能直接换算成 MHz |
+| 物理内存还够不够 | 已用量、可用量及内存分页 | 结合一段时间的变化看，单次分页读数不能确定卡顿原因 |
+| 文件传输卡在哪一步 | 磁盘读写、网络收发 | 分开比较下载、解压、复制时的吞吐量 |
+| 显卡是否接近满载 | GPU 利用率、显存、温度和功耗 | 默认读取首个兼容 NVIDIA 设备，具体字段由驱动提供 |
 
-- **CPU 和内存**　通过 Windows 读取处理器负载、相对性能、内存用量及可用容量。相对性能以标称性能为 100%，加速时可以超过 100%。
-- **磁盘和网络**　分别显示磁盘读写与网络收发速率，便于判断下载、解压或复制文件时哪项资源最忙。
-- **NVIDIA 显卡**　通过驱动自带的 NVML 读取首个兼容设备的利用率、显存、温度和功耗。GPU 监控默认开启，可能唤醒独显，使用电池时可在 GPU 页关闭。
+基础监控使用 Windows 自带接口，可离线运行，无需安装 Afterburner。按 <kbd>H</kbd> 查看硬件配置，按 <kbd>F1</kbd> 查看读数来源和状态。
 
 <details>
-<summary>如何查看 CPU 实时频率和温度？</summary>
+<summary><strong>为什么能看到系统热区，却看不到 CPU 核心温度？</strong></summary>
 
-Windows 提供的系统热区可能对应主板或其他部件，StillMeter 会将它与 CPU 核心温度分开显示。当前预览版仍需外部传感器来源才能显示 CPU 的实际频率、温度或功耗。
+Windows 报告的热区由设备固件定义，可能对应主板或其他部件。图中的系统热区和显卡温度来自不同传感器，不能据此推断 CPU 核心温度。
 
-在 MSI Afterburner 中启用需要的 CPU 监控通道，然后在 StillMeter 的传感器页按 <kbd>A</kbd> 接入。也可以开启 LibreHardwareMonitor 的本机 Web 服务，在传感器页启用读取。程序只访问 `http://127.0.0.1:8085/data.json`。具体可用的指标取决于硬件和数据源。
+预览版读取 CPU 实时频率、核心温度或功耗仍需外部数据源。可以按已有的软件选择接入方式。
+
+- **MSI Afterburner**　在来源端启用需要的 CPU 通道，回到 StillMeter 的传感器页按 <kbd>A</kbd> 接入，再按 <kbd>C</kbd> 查看可用的硬件读数。
+- **LibreHardwareMonitor**　在本机启用 Web 服务，再在传感器页打开读取。StillMeter 只访问 `http://127.0.0.1:8085/data.json`。
+
+数据源未提供某一项或读数过期时，对应位置显示短横线。
 
 </details>
 
 <details>
-<summary>安装、设置与本地文件</summary>
+<summary><strong>笔记本使用电池时，怎么避免唤醒独显？</strong></summary>
 
-下载后运行 `StillMeter-3.0.0-Setup.exe`，按提示安装到当前 Windows 账户。预览版尚未进行数字签名。启动后直接进入实时监控。
+GPU 读取默认开启，访问 NVIDIA 驱动的 NVML 接口可能唤醒独显。按 <kbd>5</kbd> 进入 GPU 页关闭读取，StillMeter 会记住这个选择。其他监控项目仍可使用。
+
+</details>
+
+## 把两次运行放在一起比较
+
+更换编码器、调整游戏画质，或者关闭一个常驻程序后，可以用相同采样间隔重复一次相同的操作。分别按 <kbd>Ctrl</kbd> + <kbd>S</kbd> 导出 CSV，在表格中比较峰值、持续时间和恢复速度。只需要保留画面时，按 <kbd>F12</kbd> 保存当前窗口。
+
+**采样间隔决定细节，也决定能回看多久。** StillMeter 保留最近 3,600 条记录，填满后逐条覆盖最早的样本。切换主图的显示范围不会清空记录。
+
+| 使用场景 | 采样间隔 | 可连续保留约 |
+| :--- | ---: | ---: |
+| 观察长时间运行的程序 | 1 秒（默认） | 60 分钟 |
+| 对比启动、加载或导出过程 | 250 毫秒 | 15 分钟 |
+| 反复定位短时尖峰 | 100 毫秒 | 6 分钟 |
+
+导出包含当前保留的全部样本。曲线遇到采样中断会留出断点，CSV 中缺失的读数留空，测得的零值照常写入。需要做进一步分析时，可以查阅[指标与 CSV 字段说明](docs/release/METRICS.md)。
+
+## 使用与设置
+
+<details>
+<summary><strong>如何安装，截图和设置保存在哪里？</strong></summary>
+
+运行下载的 `StillMeter-3.0.0-Setup.exe`，按向导安装到当前 Windows 账户。启动后直接进入监控。若此前已运行 StillMeter 3，请先导出需要保留的记录并退出旧窗口。
 
 | 文件 | 保存位置 |
 | :--- | :--- |
-| 偏好设置 | `%LOCALAPPDATA%\StillMeter-3\settings.ini` |
+| v3 偏好设置 | `%LOCALAPPDATA%\StillMeter-3\settings.ini` |
 | 自定义侧栏头像 | `%LOCALAPPDATA%\StillMeter-3\portrait.png` |
 | 窗口截图 | `%LOCALAPPDATA%\StillMeter\Screenshots` |
-| 监控记录 | 导出时自行选择 |
+| CSV 记录 | 导出时自行选择 |
 
-自定义头像支持边长 16–1,024 像素、大小不超过 1 MiB 的正方形 PNG，重启后生效。
+默认侧栏使用朱红双角的表盘图标。若想换成自己的头像，将一张正方形 PNG 放在上表对应位置，重启即可。支持边长 16–1,024 像素、大小不超过 1 MiB 的图片。
 
 </details>
 
 <details>
-<summary>更多快捷键</summary>
+<summary><strong>内存回收之后，为什么占用又上升了？</strong></summary>
 
-| 按键 | 功能 |
+按 <kbd>L</kbd> 打开内存管理，可以查看回收前后的可用内存，以及约 5 秒后的复测结果。在程序占用页还可以单独回收一个进程的工作集，或将同名程序加入保护名单。
+
+回收会让部分内存页离开进程的驻留集合。程序再次访问这些页时，占用可能回升，也可能额外读盘或出现短暂停顿。自动回收默认关闭。
+
+</details>
+
+<details>
+<summary><strong>快捷键速查</strong></summary>
+
+| 功能 | 按键 |
 | :--- | :--- |
-| <kbd>1</kbd> 至 <kbd>5</kbd> | 依次切换 CPU、内存、磁盘、网络、GPU |
-| <kbd>↑</kbd> / <kbd>↓</kbd> | 切换上一个或下一个指标 |
-| <kbd>H</kbd> | 查看硬件信息 |
-| <kbd>L</kbd> | 打开内存管理，查看工作集回收和复测记录 |
-
-工作集回收后，程序再次访问内存时占用可能回升，也可能产生额外读盘。自动回收默认关闭。
+| CPU、内存、磁盘、网络、GPU | <kbd>1</kbd> 至 <kbd>5</kbd>，或 <kbd>↑</kbd> <kbd>↓</kbd> |
+| 程序占用、硬件信息、内存管理 | <kbd>P</kbd>、<kbd>H</kbd>、<kbd>L</kbd> |
+| 传感器、逻辑处理器详情 | <kbd>T</kbd>、<kbd>C</kbd> |
+| 迷你窗、侧边浮窗、系统托盘 | <kbd>M</kbd>、<kbd>D</kbd>、<kbd>K</kbd> |
+| 暂停或继续 | <kbd>空格</kbd> |
+| 保存 CSV、窗口截图 | <kbd>Ctrl</kbd> + <kbd>S</kbd>、<kbd>F12</kbd> |
 
 </details>
 
 ---
 
-[开发指南](CONTRIBUTING.md) · [指标与 CSV 字段](docs/release/METRICS.md) · [数据与权限](docs/release/THREATS.md) · [第三方许可](THIRD-PARTY-NOTICES.txt)
+<p align="center">
+  <a href="CONTRIBUTING.md">开发指南</a>　·　<a href="docs/release/THREATS.md">数据与权限</a>　·　<a href="assets/PROVENANCE.md">图标设计</a>　·　<a href="THIRD-PARTY-NOTICES.txt">第三方许可</a>
+</p>
 
 ## 许可与美术
 
