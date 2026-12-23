@@ -44,6 +44,82 @@ impl App {
         }
     }
 }
+// Navigation, pointer feedback and the sampled chart use independent lifetimes.
+#[derive(Default)]
+pub struct Feedback {
+    hover: Option<(usize, Instant)>,
+    leave: Option<(usize, Instant, f32)>,
+    press: Option<(usize, Instant)>,
+    now: Option<Instant>,
+}
+
+fn smooth(t: f32) -> f32 {
+    let t = t.clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+impl Feedback {
+    pub fn enter(&mut self, id: usize, now: Instant) {
+        self.now = Some(now);
+        if let Some((old, _)) = self.hover {
+            let value = self.heat(old);
+            self.leave = Some((old, now, value));
+        }
+        self.hover = (id != crate::view::NONE && id != crate::view::PLOT).then_some((id, now));
+    }
+    pub fn press(&mut self, id: usize, now: Instant) {
+        self.press = Some((id, now));
+        self.now = Some(now);
+    }
+    fn age(&self, t: Instant) -> f32 {
+        self.now
+            .unwrap_or(t)
+            .saturating_duration_since(t)
+            .as_secs_f32()
+    }
+    pub fn heat(&self, id: usize) -> f32 {
+        if let Some((n, t)) = self.hover {
+            if n == id {
+                return smooth(self.age(t) / 0.125);
+            }
+        }
+        if let Some((n, t, from)) = self.leave {
+            if n == id {
+                return from * (1. - smooth(self.age(t) / 0.14));
+            }
+        }
+        0.
+    }
+    pub fn down(&self, id: usize) -> f32 {
+        if let Some((n, t)) = self.press {
+            if n == id {
+                let x = self.age(t);
+                return if x < 0.064 {
+                    smooth(x / 0.064)
+                } else {
+                    1. - smooth((x - 0.064) / 0.156)
+                };
+            }
+        }
+        0.
+    }
+    pub fn tick(&mut self, now: Instant) -> bool {
+        self.now = Some(now);
+        if self.press.is_some_and(|(_, t)| self.age(t) >= 0.22) {
+            self.press = None;
+        }
+        if self.leave.is_some_and(|(_, t, _)| self.age(t) >= 0.14) {
+            self.leave = None;
+        }
+        self.active()
+    }
+    fn active(&self) -> bool {
+        self.press.is_some()
+            || self.leave.is_some()
+            || self.hover.is_some_and(|(_, t)| self.age(t) < 0.125)
+    }
+}
+
 #[derive(Default)]
 pub struct Motion {
     start: Option<Instant>,
@@ -52,16 +128,60 @@ pub struct Motion {
     pub opacity: u8,
     pub range_only: bool,
     metric_only: bool,
+    direction: i32,
+    modal: bool,
+    opening: bool,
+    bounds: [i32; 4],
+    duration: f32,
+    pub progress: f32,
+    span_from: f64,
     pub capture: bool,
 }
 impl Motion {
+    pub fn overlay(&mut self, opening: bool, bounds: [i32; 4], now: Instant) {
+        *self = Self {
+            start: Some(now),
+            modal: true,
+            opening,
+            bounds,
+            duration: if opening { 0.20 } else { 0.16 },
+            capture: true,
+            opacity: 255,
+            ..Self::default()
+        };
+    }
+    pub fn span(&self, range: usize) -> f64 {
+        let target = crate::view::RANGES[range] as f64;
+        if self.range_only {
+            self.span_from * (target / self.span_from).powf(self.progress as f64)
+        } else {
+            target
+        }
+    }
     pub fn begin(&mut self, before: Route, after: Route, now: Instant) {
         if before == after {
             return;
         }
         self.tick(now);
+        self.span_from = self.span(before.range);
+        self.modal = false;
         self.metric_only = before.tab == 0 && after.tab == 0 && before.metric != after.metric;
         self.range_only = before.tab == 0 && after.tab == 0 && before.metric == after.metric;
+        self.direction = if (after.tab, after.detail, after.metric)
+            > (before.tab, before.detail, before.metric)
+        {
+            1
+        } else {
+            -1
+        };
+        self.duration = if self.range_only {
+            0.30
+        } else if self.metric_only {
+            0.275
+        } else {
+            0.31
+        };
+        self.progress = 0.;
         let d = [
             (before.tab as f32 - after.tab as f32) * 98.,
             (before.metric as f32 - after.metric as f32) * 81.,
@@ -76,14 +196,14 @@ impl Motion {
         self.prev = self.offset;
         self.start = Some(now);
         self.opacity = 255;
-        self.capture = true;
+        self.capture = !self.range_only;
     }
     pub fn tick(&mut self, now: Instant) -> bool {
         let Some(start) = self.start else {
             return false;
         };
         let elapsed = now.saturating_duration_since(start).as_secs_f32();
-        let t = (elapsed / if self.range_only { 0.17 } else { 0.20 }).min(1.);
+        let t = (elapsed / self.duration).min(1.);
         if t >= 1. {
             *self = Self::default();
             return false;
@@ -92,8 +212,13 @@ impl Motion {
         let f = |x: f32| (1. + 8. * x) * (-8. * x).exp();
         let weight = (f(t) - f(1.)) / (1. - f(1.));
         self.offset = self.prev.map(|x| x * weight);
-        let u = (elapsed / 0.165).min(1.);
-        self.opacity = (255. * (1. - u) * (1. - u) * (1. + 2. * u)).round() as u8;
+        // Fast initial response, then ease into a precise stop without overshooting a row.
+        self.progress = if self.modal {
+            smooth(t)
+        } else {
+            1. - (1. - t).powi(4) * (1. + 3. * t)
+        };
+        self.opacity = (255. * (1. - self.progress)).round() as u8;
         true
     }
 }
@@ -136,6 +261,7 @@ impl Drop for Surface {
 }
 #[derive(Default)]
 struct Renderer {
+    tween: Option<(Instant, Surface)>,
     front: Option<Surface>,
     prior: Option<Surface>,
     target: Option<Surface>,
@@ -193,16 +319,16 @@ pub fn pace(hwnd: HWND) {
 }
 // Advance the plot from the previous timestamp without synthesizing sensor values.
 // Only the chart rectangle is copied during the short reveal. The chart remains
-// fixed when inspecting points or when the user has disabled system animations.
+// fixed while inspecting points or when the effective animation preference is off.
 pub fn next_sample(a: &App) {
     let mut shift = 0;
     if a.animate
         && !a.mini
+        && !a.drawer()
         && !a.docked
         && !a.paused
         && a.route().tab == 0
         && a.range == 0
-        && a.interval >= 500
         && a.interval <= 2000
         && a.motion.start.is_none()
         && a.hover != crate::view::PLOT
@@ -212,16 +338,24 @@ pub fn next_sample(a: &App) {
         && a.data.len() > 2
     {
         let new = a.data.back().unwrap();
-        let old = &a.data[a.data.len() - 2];
-        if !new.gap && new.value(a.selected).is_finite() && old.value(a.selected).is_finite() {
-            shift = (new.tick.saturating_duration_since(old.tick).as_secs_f32() * 620. * a.scale
-                / 60.)
-                .round() as i32;
+        // Fast sources collect multiple samples per visible refresh. Scroll by the
+        // whole displayed interval, and never bridge missing or paused samples.
+        for old in a.data.iter().rev() {
+            if old.gap || !old.value(a.selected).is_finite() {
+                break;
+            }
+            if old.tick <= a.refresh {
+                shift =
+                    (new.tick.saturating_duration_since(old.tick).as_secs_f32() * 620. * a.scale
+                        / 60.)
+                        .round() as i32;
+                break;
+            }
         }
     }
     RENDER.with(|r| {
         let mut r = r.borrow_mut();
-        r.chart = (shift >= 3 && shift < 60).then(|| (Instant::now(), shift));
+        r.chart = (shift >= 2 && shift < 60).then(|| (Instant::now(), shift));
         r.chart_frame = false;
     });
 }
@@ -229,8 +363,10 @@ pub fn frame_region(a: &App) -> Option<RECT> {
     RENDER.with(|cell| {
         let mut r = cell.borrow_mut();
         if a.motion.start.is_some()
+            || a.feedback.active()
             || a.route().tab != 0
             || a.mini
+            || a.drawer()
             || a.docked
             || !a.animate
             || a.paused
@@ -259,6 +395,91 @@ pub unsafe fn paint(dc: HDC, w: i32, h: i32, a: &mut App) {
     RENDER.with(|state| {
         let mut r = state.borrow_mut();
         let r = &mut *r;
+        if let Some(fx) = a.window_fx {
+            r.chart = None;
+            r.chart_frame = false;
+            if !r
+                .tween
+                .as_ref()
+                .is_some_and(|(start, _)| *start == fx.start)
+            {
+                let (tw, th) = a.size();
+                r.tween = Surface::new(dc, tw, th).map(|s| {
+                    a.draw(&Canvas::new(s.dc, a.scale));
+                    (fx.start, s)
+                });
+            }
+            if let Some((_, dst)) = &r.tween {
+                use crate::window_fx::Kind;
+                let stretch = |s: &Surface, ww: i32, hh: i32| {
+                    SetStretchBltMode(dc, HALFTONE);
+                    SetBrushOrgEx(dc, 0, 0, std::ptr::null_mut());
+                    StretchBlt(dc, 0, 0, ww, hh, s.dc, 0, 0, s.w, s.h, SRCCOPY);
+                };
+                if fx.kind == Kind::Reveal {
+                    BitBlt(dc, 0, 0, w, h, dst.dc, 0, 0, SRCCOPY);
+                    if let Some(old) = &r.front {
+                        AlphaBlend(
+                            dc,
+                            0,
+                            0,
+                            old.w,
+                            old.h,
+                            old.dc,
+                            0,
+                            0,
+                            old.w,
+                            old.h,
+                            BLENDFUNCTION {
+                                BlendOp: 0,
+                                BlendFlags: 0,
+                                SourceConstantAlpha: ((1. - smooth(fx.progress * 2.)) * 255.) as u8,
+                                AlphaFormat: 0,
+                            },
+                        );
+                    }
+                    return;
+                }
+                if matches!(fx.kind, Kind::Compact | Kind::Expand) {
+                    if let Some(src) = &r.front {
+                        let (big, small, amount) = if fx.kind == Kind::Compact {
+                            (src, dst, fx.progress)
+                        } else {
+                            (dst, src, 1. - fx.progress)
+                        };
+                        // Preserve the aspect ratio of the dashboard and reveal the compact
+                        // strip only near its resting size. No stretching text into a new shape.
+                        stretch(big, w, (big.h * w / big.w).max(h));
+                        let opacity = (255. * smooth((amount - 0.62) / 0.38)).round() as u8;
+                        if opacity != 0 {
+                            let hh = (small.h * w / small.w).min(h);
+                            AlphaBlend(
+                                dc,
+                                0,
+                                0,
+                                w,
+                                hh,
+                                small.dc,
+                                0,
+                                0,
+                                small.w,
+                                small.h,
+                                BLENDFUNCTION {
+                                    BlendOp: 0,
+                                    BlendFlags: 0,
+                                    SourceConstantAlpha: opacity,
+                                    AlphaFormat: 0,
+                                },
+                            );
+                        }
+                        return;
+                    }
+                }
+                stretch(dst, w, h);
+                return;
+            }
+        }
+        r.tween = None;
         if !r.front.as_ref().is_some_and(|x| x.w == w && x.h == h) {
             r.front = Surface::new(dc, w, h);
             r.chart = None;
@@ -271,10 +492,12 @@ pub unsafe fn paint(dc: HDC, w: i32, h: i32, a: &mut App) {
             return;
         };
         if a.motion.start.is_some()
+            || a.feedback.active()
             || a.hover == crate::view::PLOT
             || a.paused
             || !a.animate
             || a.mini
+            || a.drawer()
             || a.docked
             || a.settings.is_some()
             || a.dialog.is_some()
@@ -284,10 +507,14 @@ pub unsafe fn paint(dc: HDC, w: i32, h: i32, a: &mut App) {
             r.chart = None;
         }
         let chart_only = std::mem::take(&mut r.chart_frame) && r.chart.is_some();
-        let x = (234. * a.scale).round() as i32;
-        let y = ((if a.motion.range_only { 269. } else { 72. }) * a.scale).round() as i32;
+        let px = |n: f32| (n * a.scale).round() as i32;
+        let (x, y) = if a.motion.modal {
+            (0, 0)
+        } else {
+            (px(234.), px(72.))
+        };
         let width = w - x;
-        let height = (568. * a.scale).round() as i32 - y;
+        let height = if a.motion.modal { h } else { px(568.) - y };
         if a.motion.capture {
             a.motion.capture = false;
             r.target = None;
@@ -296,93 +523,124 @@ pub unsafe fn paint(dc: HDC, w: i32, h: i32, a: &mut App) {
                 BitBlt(p.dc, 0, 0, width, height, front.dc, x, y, SRCCOPY);
             }
         }
-        if a.motion.start.is_none()
-            || a.dialog.is_some()
-            || a.settings.is_some()
-            || a.mini
-            || a.docked
-        {
+        let snapshot = a.motion.start.is_some() && !a.motion.range_only;
+        if !snapshot {
             r.target = None;
-        }
-        if chart_only { /* use the cached chart */
-        } else if let Some(dst) = &r.target {
-            BitBlt(front.dc, 0, 0, w, h, dst.dc, 0, 0, SRCCOPY);
-            let canvas = Canvas::new(front.dc, a.scale);
-            a.moving_controls(&canvas);
-        } else {
-            {
-                let c = Canvas::new(front.dc, a.scale);
-                a.draw(&c);
-            }
-            if a.motion.start.is_some() {
-                r.target = Surface::new(dc, w, h);
-                if let Some(dst) = &r.target {
-                    BitBlt(dst.dc, 0, 0, w, h, front.dc, 0, 0, SRCCOPY);
-                }
-            }
-        }
-        // Fade through the paper, never superimpose two numbers or different axes.
-        if a.motion.opacity != 0 {
-            if let (Some(old), Some(new)) = (&r.prior, &r.target) {
-                let phase = 1. - a.motion.opacity as f32 / 255.;
-                let outgoing = phase < 0.26;
-                let amount = if outgoing {
-                    1. - phase / 0.26
-                } else {
-                    (phase - 0.26) / 0.74
-                };
-                let dy = ((1. - amount) * a.scale * if outgoing { -5. } else { 9. }).round() as i32;
-                // Maintain contrast at the hand-off to prevent a white flash.
-                let opacity = (255. * (0.42 + 0.58 * amount.clamp(0., 1.))).round() as u8;
-                let blend = BLENDFUNCTION {
-                    BlendOp: 0,
-                    BlendFlags: 0,
-                    SourceConstantAlpha: opacity,
-                    AlphaFormat: 0,
-                };
-                let src = if outgoing { old.dc } else { new.dc };
-                let (sx, sy) = if outgoing { (0, 0) } else { (x, y) };
-                {
-                    let c = Canvas::new(front.dc, 1.);
-                    c.rect(
-                        x as f32,
-                        y as f32,
-                        width as f32,
-                        height as f32,
-                        0.,
-                        crate::view::BG,
-                    );
-                }
-                AlphaBlend(
-                    front.dc,
-                    x,
-                    y + dy.max(0),
-                    width,
-                    height - dy.abs(),
-                    src,
-                    sx,
-                    sy + (-dy).max(0),
-                    width,
-                    height - dy.abs(),
-                    blend,
-                );
-                if a.motion.metric_only {
-                    let px = |n: f32| (n * a.scale).round() as i32;
-                    BitBlt(
-                        front.dc,
-                        px(730.),
-                        px(85.),
-                        px(242.),
-                        px(65.),
-                        new.dc,
-                        px(730.),
-                        px(85.),
-                        SRCCOPY,
-                    );
-                }
-            }
-        } else {
             r.prior = None;
+        }
+        if !chart_only {
+            if let Some(dst) = &r.target {
+                BitBlt(front.dc, 0, 0, w, h, dst.dc, 0, 0, SRCCOPY);
+                if !a.motion.modal {
+                    let canvas = Canvas::new(front.dc, a.scale);
+                    a.moving_controls(&canvas);
+                }
+            } else {
+                a.draw(&Canvas::new(front.dc, a.scale));
+                if snapshot {
+                    r.target = Surface::new(dc, w, h);
+                    if let Some(dst) = &r.target {
+                        BitBlt(dst.dc, 0, 0, w, h, front.dc, 0, 0, SRCCOPY);
+                    }
+                }
+            }
+            if let (Some(old), Some(new)) = (&r.prior, &r.target) {
+                if a.motion.modal {
+                    let (base, layer, t) = if a.motion.opening {
+                        (old.dc, new.dc, a.motion.progress)
+                    } else {
+                        (new.dc, old.dc, 1. - a.motion.progress)
+                    };
+                    BitBlt(front.dc, 0, 0, w, h, base, 0, 0, SRCCOPY);
+                    {
+                        let c = Canvas::new(front.dc, 1.);
+                        c.shadow_strip(0, 0, w, h, (128. * t) as u32);
+                    }
+                    let [l, top, bw, bh] = a.motion.bounds.map(|v| px(v as f32));
+                    let scale = 0.90 + 0.10 * t;
+                    let dw = (bw as f32 * scale).round() as i32;
+                    let dh = (bh as f32 * scale).round() as i32;
+                    let lift = (11. * a.scale * (1. - t)).round() as i32;
+                    AlphaBlend(
+                        front.dc,
+                        l + (bw - dw) / 2,
+                        top + (bh - dh) / 2 + lift,
+                        dw,
+                        dh,
+                        layer,
+                        l,
+                        top,
+                        bw,
+                        bh,
+                        BLENDFUNCTION {
+                            BlendOp: 0,
+                            BlendFlags: 0,
+                            SourceConstantAlpha: (255. * (t * 1.35).min(1.)) as u8,
+                            AlphaFormat: 0,
+                        },
+                    );
+                } else {
+                    // Keep the window chrome still. The outgoing page moves more slowly
+                    // under the incoming sheet. The old and new labels never overlap.
+                    let vertical = a.motion.metric_only;
+                    let dir = a.motion.direction;
+                    let p = a.motion.progress;
+                    let draw_strip = |sx: i32, sy: i32, bw: i32, bh: i32| {
+                        let len = if vertical { bh } else { bw };
+                        let reveal = ((len as f32) * p).round() as i32;
+                        let remain = len - reveal;
+                        let copy = |src: HDC, to: i32, from: i32, n: i32, ox: i32, oy: i32| {
+                            if n <= 0 {
+                                return;
+                            }
+                            let (dx, dy, fx, fy, cw, ch) = if vertical {
+                                (0, to, 0, from, bw, n)
+                            } else {
+                                (to, 0, from, 0, n, bh)
+                            };
+                            BitBlt(
+                                front.dc,
+                                sx + dx,
+                                sy + dy,
+                                cw,
+                                ch,
+                                src,
+                                sx - ox + fx,
+                                sy - oy + fy,
+                                SRCCOPY,
+                            );
+                        };
+                        let retreat = (reveal as f32 * 0.46).round() as i32;
+                        if dir > 0 {
+                            copy(old.dc, 0, retreat, remain, x, y);
+                            copy(new.dc, remain, 0, reveal, 0, 0);
+                        } else {
+                            copy(old.dc, reveal, reveal - retreat, remain, x, y);
+                            copy(new.dc, 0, remain, reveal, 0, 0);
+                        }
+                    };
+                    draw_strip(x, y, width, height);
+                    let len = if vertical { height } else { width };
+                    let reveal = (len as f32 * p).round() as i32;
+                    let edge = if dir > 0 { len - reveal } else { reveal };
+                    let softness = px(14.).max(1);
+                    if reveal > 0 && reveal < len {
+                        let c = Canvas::new(front.dc, 1.);
+                        for j in 0..softness.min(len - reveal) {
+                            let offset = if dir > 0 { edge - 1 - j } else { edge + j };
+                            let (dx, dy, w, h) = if vertical {
+                                (0, offset, width, 1)
+                            } else {
+                                (offset, 0, 1, height)
+                            };
+                            let strength = (1. - j as f32 / softness as f32).powi(2);
+                            let falloff =
+                                (reveal.min(len - reveal) as f32 / softness as f32).min(1.);
+                            c.shadow_strip(x + dx, y + dy, w, h, (32. * strength * falloff) as u32);
+                        }
+                    }
+                }
+            }
         }
         if !chart_only {
             BitBlt(dc, 0, 0, w, h, front.dc, 0, 0, SRCCOPY);
@@ -457,4 +715,44 @@ fn continuity_and_settle() {
     assert!(!m.tick(t + Duration::from_millis(500)));
     assert_eq!(m.offset, [0.; 3]);
     assert_eq!(m.opacity, 0);
+}
+
+#[test]
+fn range_zoom_follows_samples_and_reverses_without_jumping() {
+    let mut m = Motion::default();
+    let a = Route {
+        tab: 0,
+        detail: 0,
+        range: 0,
+        metric: 0,
+    };
+    let b = Route { range: 2, ..a };
+    let t = Instant::now();
+    m.begin(a, b, t);
+    assert_eq!(m.span(2), 60.);
+    let mid = t + Duration::from_millis(92);
+    m.tick(mid);
+    let span = m.span(2);
+    assert!((60.0..900.0).contains(&span));
+    m.begin(b, a, mid);
+    assert!((m.span(0) - span).abs() < 0.0001);
+    assert!(!m.tick(mid + Duration::from_millis(350)));
+    assert_eq!(m.span(0), 60.);
+}
+
+#[test]
+fn feedback_settles_without_idle_frames() {
+    let mut f = Feedback::default();
+    let t = Instant::now();
+    f.enter(3, t);
+    f.press(3, t);
+    assert!(f.tick(t + Duration::from_millis(64)));
+    assert!(f.down(3) > 0.99 && f.heat(3) > 0.4);
+    assert!(!f.tick(t + Duration::from_millis(250)));
+    assert_eq!(f.down(3), 0.);
+    assert_eq!(f.heat(3), 1.);
+    f.enter(crate::view::NONE, t + Duration::from_millis(270));
+    assert!(f.tick(t + Duration::from_millis(300)));
+    assert!(!f.tick(t + Duration::from_millis(480)));
+    assert_eq!(f.heat(3), 0.);
 }

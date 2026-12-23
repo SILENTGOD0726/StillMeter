@@ -105,7 +105,11 @@ unsafe fn publish(hwnd: HWND, adding: bool) -> bool {
         "StillMeter{}  ·  {}\n{}",
         if paused { "（暂停）" } else { "" },
         text,
-        summary.as_deref().unwrap_or("单击恢复，右击查看清理选项")
+        if app(|a| a.updates.available.is_some()) {
+            "有新版本，单击恢复后查看「关于与更新」"
+        } else {
+            summary.as_deref().unwrap_or("单击恢复，右击查看清理选项")
+        }
     );
     for (d, v) in n.szTip.iter_mut().take(127).zip(tip.encode_utf16()) {
         *d = v;

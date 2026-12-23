@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="346" height="56" viewBox="0 0 346 56" role="img" aria-label="下载最新版 StillMeter · Windows x64">
+  <rect x=".75" y=".75" width="344.5" height="54.5" rx="13" fill="#0b4842" stroke="#68b3a3" stroke-width="1.5"/>
+  <path d="M29 16v17m-7-7 7 7 7-7M18 34v6h22v-6" fill="none" stroke="#ffda93" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <g font-family="Segoe UI, Microsoft YaHei, sans-serif">
+    <text x="55" y="34" font-size="17" font-weight="600" fill="#fffef9">下载最新版 StillMeter</text>
+    <path d="M234 17v22" stroke="#50847c"/>
+    <text x="289" y="33" text-anchor="middle" fill="#d7eee7" font-size="14">Windows x64</text>
+  </g>
+</svg>

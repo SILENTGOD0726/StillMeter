@@ -1,4 +1,4 @@
-param([string]$MakeNSIS="makensis.exe")
+param([string]$MakeNSIS="makensis.exe", [switch]$PrepareRelease)
 $ErrorActionPreference="Stop"
 Push-Location $PSScriptRoot
 try {
@@ -22,5 +22,15 @@ try {
     Compress-Archive -LiteralPath $exe,"LICENSE","QUICKSTART.txt","THIRD-PARTY-NOTICES.txt","SBOM.cdx.json" -DestinationPath $zip -Force
     $hashes=Get-FileHash -LiteralPath $exe,$setup,$zip
     $hashes | ForEach-Object {$_.Hash.ToLower()+"  "+[IO.Path]::GetFileName($_.Path)} | Set-Content -Encoding ascii $sha
+    if($PrepareRelease) {
+        if($version -notmatch '^\d+\.\d+\.\d+$'){throw "Expected a public x.y.z version"}
+        $readme=Join-Path $PSScriptRoot 'README.md'
+        $text=[IO.File]::ReadAllText($readme)
+        $base='https://github.com/SILENTGOD0726/StillMeter/releases/download/'
+        $pattern=[regex]::Escape($base)+'v[0-9.]+(?:-preview\.\d+)?/StillMeter-[0-9.]+-Setup\.exe'
+        if([regex]::Matches($text,$pattern).Count -ne 1){throw "Expected a single installer link"}
+        $link=$base+"v$version/"+[IO.Path]::GetFileName($setup)
+        [IO.File]::WriteAllText($readme,($text -replace $pattern,$link),[Text.UTF8Encoding]::new($false))
+    }
     Get-Content $sha
 } finally {Pop-Location}

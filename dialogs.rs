@@ -15,10 +15,13 @@ impl Dialog {
     pub fn hit(&self, x: i32, y: i32) -> usize {
         if matches!(self, Self::About) {
             return match (x, y) {
-                (311..=494, 365..=409) => 73,
-                (507..=690, 365..=409) => 74,
-                (308..=693, 425..=470) => 75,
-                (258..=741, 123..=511) => NONE_ID,
+                (300..=493, 223..=267) => 73,
+                (507..=700, 223..=267) => 78,
+                (300..=700, 288..=336) => 79,
+                (300..=700, 338..=386) => 76,
+                (300..=493, 421..=465) => 74,
+                (507..=700, 421..=465) => 75,
+                (258..=742, 68..=572) => NONE_ID,
                 _ => 71,
             };
         }
@@ -29,58 +32,97 @@ impl Dialog {
             _ => 71,
         }
     }
-    pub fn draw(&self, c: &Canvas, hover: usize) {
+    pub fn draw(
+        &self,
+        c: &Canvas,
+        hover: usize,
+        animation: Option<bool>,
+        enabled: bool,
+        updates: &crate::updates::Checker,
+    ) {
         c.shade();
         if matches!(self, Self::About) {
-            c.rect(258., 123., 484., 388., 21., WHITE);
-            identity::mark(c, 311., 177., 1.2, BLUE);
-            c.text(367., 190., 287., 27., true, INK, "StillMeter", 0);
-            c.right(554., 191., 133., 15., MUTE, env!("CARGO_PKG_VERSION"));
-            c.label(
-                311.,
-                251.,
-                391.,
+            c.rect(258., 68., 484., 504., 21., WHITE);
+            identity::mark(c, 300., 105., 1.12, BLUE);
+            c.text(356., 122., 225., 26., true, INK, "StillMeter", 0);
+            c.right(
+                555.,
+                123.,
+                143.,
                 15.,
-                INK,
-                "本地采样，不上传监控记录。关闭窗口即退出。",
-            );
-            c.label(
-                311.,
-                290.,
-                390.,
-                14.,
                 MUTE,
-                "P  程序占用      H  硬件信息      M  迷你窗",
+                concat!("v", env!("CARGO_PKG_VERSION")),
             );
+            c.rect(300., 161., 400., 1., 0., LINE);
+            let available = updates.available.is_some();
             c.label(
-                311.,
-                318.,
-                390.,
-                14.,
-                MUTE,
-                "空格  暂停或继续      Ctrl + S  导出日志",
+                300.,
+                194.,
+                400.,
+                15.,
+                if available { BLUE } else { INK },
+                &updates.status(),
             );
-            for (x, id, title) in [(311., 73, "查看 GitHub 更新"), (507., 74, "使用说明")] {
-                c.rect(
-                    x,
-                    365.,
-                    183.,
-                    44.,
-                    10.,
-                    if hover == id { 0xd1e9df } else { 0xe8f2ec },
-                );
-                c.center(x, 387., 183., 14., BLUE, title);
+            let check = if available {
+                "下载更新包"
+            } else if updates.checking() {
+                "检查中…"
+            } else if updates.failed {
+                "重新检查"
+            } else {
+                "检查更新"
+            };
+            for (x, y, id, title) in [
+                (300., 223., 73, check),
+                (507., 223., 78, "GitHub 项目主页  ↗"),
+                (300., 421., 74, "使用说明"),
+                (507., 421., 75, "退出 StillMeter"),
+            ] {
+                let hot = hover == id;
+                let (bg, fg) = match id {
+                    73 => (if hot { 0x104e46 } else { BLUE }, WHITE),
+                    75 => (if hot { 0xffe7e2 } else { 0xf9f2ee }, 0x9b4539),
+                    _ => (if hot { 0xd1e9df } else { 0xe8f2ec }, BLUE),
+                };
+                c.rect(x, y, 193., 44., 11., bg);
+                c.center(x, y + 22., 193., 14., fg, title);
             }
-            c.rect(
-                311.,
-                425.,
-                379.,
-                43.,
-                10.,
-                if hover == 75 { 0xffe7e2 } else { 0xf9f2ee },
+            let label = match animation {
+                Some(true) => "始终开启",
+                Some(false) => "关闭",
+                None if enabled => "跟随系统（开）",
+                None => "跟随系统（关）",
+            };
+            c.rect(300., 288., 400., 98., 12., 0xf3f7f5);
+            for (id, y, title, value) in [
+                (
+                    79,
+                    312.,
+                    "自动检查更新",
+                    if updates.automatic {
+                        "开启"
+                    } else {
+                        "关闭"
+                    },
+                ),
+                (76, 362., "界面动画   F8", label),
+            ] {
+                if hover == id {
+                    c.rect(300., y - 24., 400., 48., 11., 0xe2eee9);
+                }
+                c.label(316., y, 180., 14., INK, title);
+                c.right(488., y, 195., 14., BLUE, &format!("{value}   ›"));
+            }
+            c.rect(316., 336., 368., 1., 0., LINE);
+            c.center(
+                278.,
+                504.,
+                444.,
+                13.,
+                MUTE,
+                "仅检查公开版本，下载后由你确认安装。",
             );
-            c.center(311., 446., 379., 14., 0x9b4539, "退出 StillMeter");
-            c.center(258., 489., 484., 12., MUTE, "按 Esc 或点击外部返回");
+            c.center(278., 536., 444., 12., MUTE, "按 Esc 或点击外部返回");
             return;
         }
         let (title, body, sub, action) = match self {

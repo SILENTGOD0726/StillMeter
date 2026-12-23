@@ -15,6 +15,12 @@ cargo build --release --locked
 
 `--temporary` 跳过偏好读写，仍可加载本机头像。可用 `--duration=20` 做定时退出测试，或 `--interval-ms=500` 指定本次采样间隔。
 
+## 同步发布与软件内更新
+
+发布时运行 `.\package.ps1 -PrepareRelease`，构建通过后脚本按 Cargo 版本更新 README 唯一的安装包直链。常规本地构建不改主页。GitHub 标签使用 `vX.Y.Z`，附件使用 `StillMeter-X.Y.Z-Setup.exe`，预览版勾选 Pre-release。保留旧版本的附件。上传后核对匿名下载的 SHA-256 与本地文件一致。
+
+软件从 GitHub 最近 20 条公开发行记录中选取版本号最高且安装包匹配的版本，包含预览版。`cargo test github_live -- --ignored --nocapture` 可以检查软件实际识别的版本和直链。自动检查可以在「关于与更新」中关闭。`--temporary` 和 `--duration` 不启动自动检查。
+
 ## 测试与打包
 
 本地预览版的目录和用户首选项与 1.x 和 2.x 隔离。先执行 cargo fmt --check 和 cargo test --locked --offline。若改动依赖，在已缓存对应 crate 的环境运行 python qa/notices.py 更新 Windows x64 GNU 的依赖清单和许可文本。重建图标需 Pillow 与 PyMuPDF，源文件与边界见 assets/PROVENANCE.md。程序运行本身不需要 Python。打包后运行 qa/verify-dev.ps1 从便携包校验版本、SHA-256、旧参数拒绝和短时间启动退出。
@@ -42,7 +48,7 @@ cargo test --locked limited_token_reports_privilege_failure -- --ignored --nocap
 
 # makensis.exe 已在 PATH 时可省略 -MakeNSIS 参数
 .\package.ps1 -MakeNSIS 'C:\Program Files (x86)\NSIS\makensis.exe'
-.\measure.ps1 -Exe .\dist\3.0.0\StillMeter.exe -Seconds 15
+.\measure.ps1 -Exe .\dist\3.0.1\StillMeter.exe -Seconds 15
 ```
 
 打包脚本先运行常规测试，再构建发布版，生成 `dist\<版本号>` 下的 EXE、安装器、便携 ZIP 和 SHA-256 清单。发布前在无已安装副本的标准账户检查两项快捷方式的选中和取消状态。静默测试可用 `/S /NoDesktop /NoStartMenu`。用两个快捷方式各启动一次，检查目标和图标，重启确认偏好恢复。便携版应能单独运行。

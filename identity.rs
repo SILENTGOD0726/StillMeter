@@ -94,7 +94,14 @@ pub fn welcome(c: &Canvas, p: &Portrait, hover: usize) {
     c.rect(444., 99., 32., 442., 0., 0x123c35);
     p.draw(c, 218., 178., 172.);
     c.text(145., 391., 318., 31., true, 0xf4f1e8, "StillMeter", 1);
-    c.center(145., 432., 318., 14., 0x9dd7c8, "3.0  本地预览");
+    c.center(
+        145.,
+        432.,
+        318.,
+        14.,
+        0x9dd7c8,
+        concat!(env!("CARGO_PKG_VERSION"), "  预览版"),
+    );
     c.text(515., 161., 330., 25., true, INK, "查看这台电脑的负载", 0);
     for (i, (title, detail)) in [
         ("基础监控在本机运行", "按 P 查看进程，按 F1 了解读数来源。"),

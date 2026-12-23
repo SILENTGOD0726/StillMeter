@@ -8,9 +8,9 @@
 **StillMeter** 是一款轻量的 Windows 桌面性能监视器。打开就能看到 CPU、内存、磁盘、网络和 GPU 的实时变化。平时把它放在屏幕一角，遇到卡顿就暂停曲线，对照刚才那几秒里各项资源的变化。
 
 <p align="center">
-  <a href="https://github.com/SILENTGOD0726/StillMeter/releases/download/v3.0.0-preview.1/StillMeter-3.0.0-Setup.exe"><img src="docs/images/download-win.png" width="340" alt="下载 StillMeter 3.0 预览版 Windows x64 安装包"></a>
+  <a href="https://github.com/SILENTGOD0726/StillMeter/releases/download/v3.0.1/StillMeter-3.0.1-Setup.exe"><img src="docs/images/download-windows.svg" width="346" alt="下载最新版 StillMeter · Windows x64 安装包"></a>
   <br>
-  <sub>v3.0.0 预览版　·　499 KiB　·　未签名</sub>
+  <sub>当前为预览版　·　安装包未签名</sub>
 </p>
 
 ## 卡顿过去了，曲线还在
@@ -37,7 +37,11 @@
 
 ## 给正在做的事留出屏幕
 
-写代码时，可能只想瞄一眼内存还够不够。等一段视频导出时，可能更关心显卡负载、温度和磁盘写入。StillMeter 提供两种紧凑视图，随时可以切回主窗口。
+写代码时，可能只想瞄一眼内存还够不够。等一段视频导出时，可能更关心显卡负载、温度和磁盘写入。直接拖动窗口边缘，就能给手头的工作腾出空间。左右拖边只改宽度，上下拖边只改高度，拖四角可以同时调整。
+
+![抽屉收成横条，保留 CPU、内存、磁盘、网络和 GPU 五项读数。](docs/images/drawer.png)
+
+把窗口往上收，五项读数会排成一行。向侧面收，读数就变成竖列。拉到最小只保留摘要，拉满或点「展开」就能看详细曲线。松手后会记住窗口大小。
 
 ![同一次采样下的两种窗口。左侧迷你窗显示 CPU、内存和 GPU，右侧浮窗显示五组实时读数与小曲线。](docs/images/desktop-modes.jpg)
 
@@ -50,7 +54,7 @@
 
 ![StillMeter 在内存、CPU、GPU、传感器和逻辑处理器之间切换的实机演示，已放慢播放。](docs/images/navigation-v3.gif)
 
-切换页面和时间范围时，选中项会随之移动。关闭 Windows 动画效果后，界面直接切换。
+切换指标时，内容随选择方向滑动。切换时间范围时，曲线按采样时间缩放。在「关于与更新」中或按 <kbd>F8</kbd>，可以选择始终开启动画、关闭动画或跟随 Windows 设置。
 
 </details>
 
@@ -108,10 +112,16 @@ GPU 读取默认开启，访问 NVIDIA 驱动的 NVML 接口可能唤醒独显�
 
 ## 使用与设置
 
+## 有新版本时
+
+侧栏「关于与更新」旁会出现 **有新版**。打开后，点「下载更新包」即可通过默认浏览器获取安装包，也可以点「GitHub 项目主页」查看介绍并下载。旧版没有这个入口时，先用本页顶部的下载按钮升级一次。
+
+启动后会在后台检查 GitHub 公开发行记录，持续运行时每天检查一次。检查失败会在一小时后重试。可以关闭「自动检查更新」，需要时再点「检查更新」。监控记录和进程信息留在本机，断网也能继续监控。
+
 <details>
 <summary><strong>如何安装，截图和设置保存在哪里？</strong></summary>
 
-运行下载的 `StillMeter-3.0.0-Setup.exe`，按向导安装到当前 Windows 账户。启动后直接进入监控。若此前已运行 StillMeter 3，请先导出需要保留的记录并退出旧窗口。
+运行下载的安装包，按向导安装到当前 Windows 账户。升级前请导出需要保留的采样记录，再退出旧窗口。安装程序会保留已有设置。
 
 | 文件 | 保存位置 |
 | :--- | :--- |

@@ -4,12 +4,15 @@ mod capture;
 mod cpu_channels;
 mod dialogs;
 mod hardware;
+mod http;
 mod identity;
 mod memory_tools;
 mod preferences;
 mod ram_specs;
 mod scroll;
 mod sensors;
+mod updates;
+mod window_fx;
 mod windows_cpu;
 // Only baseline protocol regression tests retain the old implementation.
 #[cfg(test)]
@@ -52,6 +55,7 @@ use windows_sys::{
 };
 
 struct App {
+    updates: updates::Checker,
     cleaner: memory_tools::Cleaner,
     tray: tray::Tray,
     ram: ram_specs::RamSpecs,
@@ -70,8 +74,10 @@ struct App {
     dialog: Option<Dialog>,
     position: (i32, i32),
     zoom: f32,
+    extent: (f32, f32),
     dpi: f32,
-    sizing: Option<(i32, i32, f32)>,
+    sizing: Option<window_fx::Drag>,
+    window_fx: Option<window_fx::Tween>,
     ephemeral: bool,
     warned: bool,
     monitor: Monitor,
@@ -94,6 +100,10 @@ struct App {
     motion: motion::Motion,
     portrait: Option<identity::Portrait>,
     animate: bool,
+    animation: Option<bool>,
+    animation_hint: bool,
+    system_animation: bool,
+    feedback: motion::Feedback,
 }
 impl App {
     fn current_sample(&self) -> Sample {
@@ -123,6 +133,7 @@ impl App {
                 0,
             );
             let mut a = Self {
+                updates: Default::default(),
                 cleaner: memory_tools::Cleaner::new(),
                 tray: Default::default(),
                 ram: ram_specs::RamSpecs::default(),
@@ -141,8 +152,10 @@ impl App {
                 dialog: None,
                 position: (i32::MIN, 0),
                 zoom: 1.,
+                extent: (W as f32, H as f32),
                 dpi: GetDpiForSystem() as f32 / 96.,
                 sizing: None,
+                window_fx: None,
                 ephemeral: false,
                 warned: false,
                 monitor,
@@ -165,6 +178,10 @@ impl App {
                 motion: Default::default(),
                 portrait: None,
                 animate: animate != 0,
+                system_animation: animate != 0,
+                animation: None,
+                animation_hint: false,
+                feedback: Default::default(),
             };
             a.refresh_hw();
             a
@@ -176,14 +193,25 @@ impl App {
         } else if self.mini {
             MINI
         } else {
-            (W, H)
+            return (
+                (self.extent.0 * self.scale).round() as i32,
+                (self.extent.1 * self.scale).round() as i32,
+            );
         };
         (
             (w as f32 * self.scale).round() as i32,
             (h as f32 * self.scale).round() as i32,
         )
     }
+    fn drawer(&self) -> bool {
+        !self.mini
+            && !self.docked
+            && (self.extent.0 < W as f32 - 0.5 || self.extent.1 < H as f32 - 0.5)
+    }
     fn list(&mut self) -> Option<&mut scroll::Scroll> {
+        if self.drawer() {
+            return None;
+        }
         if self.settings.is_some()
             || self.welcome.is_some()
             || self.dialog.is_some()
@@ -208,6 +236,9 @@ impl App {
         let y = ((l >> 16) as i16 as f32 / self.scale) as i32;
         if self.docked {
             return tools_view::dock_hit(x, y, self.dock_config.height());
+        }
+        if self.drawer() {
+            return self.drawer_hit(x as f32, y as f32);
         }
         if let Some(d) = &self.dialog {
             return d.hit(x, y);
@@ -312,7 +343,45 @@ impl App {
         self.apply_prefs(p);
         self.portrait = identity::Portrait::local();
     }
+    fn overlay_bounds(&self) -> Option<[i32; 4]> {
+        if let Some(ref d) = self.dialog {
+            Some(if matches!(d, Dialog::About) {
+                [256, 66, 488, 508]
+            } else {
+                [279, 208, 442, 232]
+            })
+        } else if self.settings.is_some() {
+            Some([309, 174, 382, 292])
+        } else if self.welcome.is_some() {
+            Some([131, 97, 738, 446])
+        } else {
+            None
+        }
+    }
+    fn sync_animation(&mut self) {
+        self.animate = self.animation.unwrap_or(self.system_animation);
+        if !self.animate {
+            self.motion = Default::default();
+            self.feedback = Default::default();
+            if let Some(list) = self.list() {
+                list.finish();
+            }
+        }
+    }
+    fn cycle_animation(&mut self) {
+        self.animation = match self.animation {
+            None => Some(!self.system_animation),
+            Some(v) if v != self.system_animation => Some(self.system_animation),
+            _ => None,
+        };
+        self.sync_animation();
+        self.persist();
+    }
     fn apply_prefs(&mut self, p: preferences::Prefs) {
+        self.extent = p.extent;
+        self.updates.automatic = p.auto_update && !self.ephemeral;
+        self.animation = p.animation;
+        self.sync_animation();
         self.cleaner.options = p.cleaner;
         self.cleaner.excluded = p.excluded;
         self.dock_config = p.dock;
@@ -355,6 +424,9 @@ unsafe fn notify(hwnd: HWND, s: &str, _err: bool) {
     }
     if app(|a| a.mini) {
         action(hwnd, SIZE);
+    }
+    if app(|a| a.drawer()) {
+        action(hwnd, EXPAND);
     }
     app(|a| {
         a.dialog = Some(Dialog::Notice(s.into()));
@@ -654,6 +726,13 @@ unsafe fn tool_action(hwnd: HWND, id: usize) {
     update_tool_timer(hwnd);
 }
 
+// Poll only while a request is in flight. No network work runs on the UI thread.
+unsafe fn check_updates(hwnd: HWND) {
+    app(|a| a.updates.start());
+    SetTimer(hwnd, 12, 180, None);
+    InvalidateRect(hwnd, null(), 0);
+}
+
 unsafe fn program_action(hwnd: HWND, id: usize) {
     match id {
         30..=32 => {
@@ -791,17 +870,38 @@ unsafe fn program_action(hwnd: HWND, id: usize) {
                 _ => {}
             }
         }
-        73 => {
+        73 | 78 => {
+            let url = if id == 78 {
+                Some(updates::HOME.to_owned())
+            } else {
+                app(|a| a.updates.available.as_ref().map(|r| r.url.clone()))
+            };
+            let Some(url) = url else {
+                check_updates(hwnd);
+                return;
+            };
             let code = windows_sys::Win32::UI::Shell::ShellExecuteW(
                 hwnd,
                 w!("open"),
-                w!("https://github.com/SILENTGOD0726/StillMeter/releases/latest"),
+                wide(&url).as_ptr(),
                 null(),
                 null(),
                 SW_SHOWNORMAL,
             );
             if code as usize <= 32 {
-                notify(hwnd, "无法启动浏览器，请手动打开 GitHub 发布页。", true);
+                notify(hwnd, "无法启动浏览器，请手动打开 GitHub 项目主页。", true);
+            }
+        }
+        79 => {
+            let enabled = app(|a| {
+                a.updates.automatic = !a.updates.automatic;
+                a.persist();
+                a.updates.automatic
+            });
+            if enabled {
+                check_updates(hwnd);
+            } else {
+                KillTimer(hwnd, 11);
             }
         }
         74 => app(|a| {
@@ -813,6 +913,32 @@ unsafe fn program_action(hwnd: HWND, id: usize) {
 }
 
 unsafe fn action(hwnd: HWND, id: usize) {
+    if app(|a| a.drawer())
+        && (id == EXPAND || matches!(id,0..=4|30..=34|SENSOR_TAB|MEMORY_TAB|CPU_DETAIL|RATE))
+    {
+        let mut r = zeroed();
+        GetWindowRect(hwnd, &mut r);
+        app(|a| {
+            a.extent = (W as f32, H as f32);
+            a.hover = NONE;
+        });
+        if id <= 4 {
+            program_action(hwnd, 31);
+            app(|a| a.selected = id);
+        }
+        if id == EXPAND || id <= 4 {
+            if app(|a| a.animate) && IsWindowVisible(hwnd) != 0 {
+                window_fx::start(hwnd, window_fx::Kind::Reveal);
+            } else {
+                resize(hwnd, r.left, r.top);
+            }
+            SetTimer(hwnd, 7, 450, None);
+            InvalidateRect(hwnd, null(), 0);
+            return;
+        }
+        resize(hwnd, r.left, r.top);
+    }
+    let old_overlay = app(|a| a.overlay_bounds());
     let route = app(|a| {
         (a.animate
             && !a.mini
@@ -823,8 +949,9 @@ unsafe fn action(hwnd: HWND, id: usize) {
         .then(|| a.route())
     });
     match id {
+        76 => app(|a| a.cycle_animation()),
         SENSOR_TAB | MEMORY_TAB | CLEAN..=CPU_VIEW => tool_action(hwnd, id),
-        30..=34 | 40..=50 | 70..=74 | 10000.. => program_action(hwnd, id),
+        30..=34 | 40..=50 | 70..=74 | 78..=79 | 10000.. => program_action(hwnd, id),
         0..=4 => {
             program_action(hwnd, 31);
             app(|a| {
@@ -844,13 +971,22 @@ unsafe fn action(hwnd: HWND, id: usize) {
                 a.scale = if a.mini { a.dpi } else { a.dpi * a.zoom };
             });
             KillTimer(hwnd, 3);
-            resize(hwnd, r.left, r.top);
+            if app(|a| a.animate) && IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 {
+                let kind = if app(|a| a.mini) {
+                    window_fx::Kind::Compact
+                } else {
+                    window_fx::Kind::Expand
+                };
+                window_fx::start(hwnd, kind);
+            } else {
+                resize(hwnd, r.left, r.top);
+            }
         }
         MIN => {
             ShowWindow(hwnd, SW_MINIMIZE);
         }
         CLOSE | 75 => {
-            DestroyWindow(hwnd);
+            SendMessageW(hwnd, WM_CLOSE, 0, 0);
             return;
         }
         PAUSE => app(|a| {
@@ -891,7 +1027,18 @@ unsafe fn action(hwnd: HWND, id: usize) {
         _ => return,
     }
     app(|a| {
-        if a.mini || a.docked || a.dialog.is_some() || a.settings.is_some() || a.welcome.is_some() {
+        let new_overlay = a.overlay_bounds();
+        if a.mini || a.docked || !a.animate {
+            a.motion = Default::default();
+            a.feedback = Default::default();
+        } else if old_overlay.is_some() != new_overlay.is_some() {
+            a.motion.overlay(
+                new_overlay.is_some(),
+                new_overlay.or(old_overlay).unwrap(),
+                Instant::now(),
+            );
+            a.feedback = Default::default();
+        } else if new_overlay.is_some() {
             a.motion = Default::default();
         } else if let Some(previous) = route {
             let next = a.route();
@@ -921,7 +1068,22 @@ unsafe fn scroll_by(hwnd: HWND, d: f32) {
     InvalidateRect(hwnd, null(), 0);
 }
 unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if matches!(
+        msg,
+        WM_LBUTTONDOWN | WM_KEYDOWN | WM_MOUSEWHEEL | WM_CLOSE | WM_DPICHANGED
+    ) {
+        if let Some(f) = app(|a| a.window_fx) {
+            if f.kind == window_fx::Kind::Close {
+                return 0;
+            }
+            window_fx::advance(hwnd, true);
+        }
+    }
     match msg {
+        WM_CLOSE => {
+            window_fx::start(hwnd, window_fx::Kind::Close);
+            return 0;
+        }
         tray::CALLBACK => {
             tray::callback(hwnd, lp as u32);
             return 0;
@@ -936,18 +1098,17 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 0,
             );
             app(|a| {
-                a.animate = enabled != 0;
-                if !a.animate {
-                    a.motion = Default::default();
-                    if let Some(l) = a.list() {
-                        l.finish();
-                    }
-                }
+                a.system_animation = enabled != 0;
+                a.sync_animation();
             });
             InvalidateRect(hwnd, null(), 0);
         }
         motion::FRAME => {
             motion::ready();
+            if app(|a| a.window_fx.is_some()) {
+                window_fx::advance(hwnd, false);
+                return 0;
+            }
             if IsIconic(hwnd) == 0 && IsWindowVisible(hwnd) != 0 && !app(|a| a.tray.active) {
                 if app(|a| a.list().is_some_and(|s| s.advance())) {
                     motion::pace(hwnd);
@@ -964,7 +1125,10 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             GetClientRect(hwnd, &mut rect);
             let (w, h) = (rect.right, rect.bottom);
             if w > 0 && h > 0 {
-                let active = app(|a| a.motion.tick(Instant::now()));
+                let active = app(|a| {
+                    let now = Instant::now();
+                    a.motion.tick(now) | a.feedback.tick(now)
+                });
                 if active && IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 {
                     motion::pace(hwnd);
                 }
@@ -992,6 +1156,34 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             return 1;
         }
         WM_TIMER => {
+            if wp == 11 {
+                KillTimer(hwnd, 11);
+                if app(|a| a.updates.automatic) {
+                    check_updates(hwnd);
+                }
+                return 0;
+            }
+            if wp == 12 {
+                if app(|a| a.updates.finished()) {
+                    KillTimer(hwnd, 12);
+                    if app(|a| a.updates.automatic) {
+                        let hours = if app(|a| a.updates.failed) { 1 } else { 24 };
+                        SetTimer(hwnd, 11, hours * 3_600_000, None);
+                    }
+                    InvalidateRect(hwnd, null(), 0);
+                }
+                return 0;
+            }
+            if wp == 10 {
+                window_fx::advance(hwnd, false);
+                return 0;
+            }
+            if wp == 9 {
+                KillTimer(hwnd, 9);
+                app(|a| a.animation_hint = false);
+                InvalidateRect(hwnd, null(), 0);
+                return 0;
+            }
             if wp == 8 {
                 KillTimer(hwnd, 8);
                 if IsIconic(hwnd) == 0 && IsWindowVisible(hwnd) != 0 {
@@ -1091,8 +1283,8 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                     if a.interval < 500 && a.refresh.elapsed().as_millis() < 475 {
                         return false;
                     }
-                    a.refresh = Instant::now();
                     motion::next_sample(a);
+                    a.refresh = Instant::now();
                     true
                 });
                 if draw {
@@ -1124,12 +1316,18 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
         }
         WM_DISPLAYCHANGE if app(|a| a.docked) => place_dock(hwnd),
         WM_GETMINMAXINFO => {
+            if app(|a| a.window_fx.is_some()) {
+                return 0;
+            }
             let mm = &mut *(lp as *mut MINMAXINFO);
             let (w, h) = app(|a| {
                 if a.mini || a.docked {
                     a.size()
                 } else {
-                    ((850. * a.dpi) as i32, (544. * a.dpi) as i32)
+                    (
+                        (DRAWER_W as f32 * a.scale).round() as i32,
+                        (DRAWER_H as f32 * a.scale).round() as i32,
+                    )
                 }
             });
             mm.ptMinTrackSize = POINT { x: w, y: h };
@@ -1140,7 +1338,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 GetWindowRect(hwnd, &mut r);
                 if r.left > -30000 {
                     app(|a| {
-                        if !a.docked {
+                        if !a.docked && a.window_fx.is_none() {
                             a.position = (r.left, r.top);
                         }
                     });
@@ -1186,6 +1384,17 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             }
         }
         WM_LBUTTONDOWN => {
+            let edge = app(|a| {
+                if a.mini || a.docked || a.overlay_bounds().is_some() {
+                    return None;
+                }
+                let (w, h) = a.size();
+                window_fx::Edge::hit(lp as i16 as i32, (lp >> 16) as i16 as i32, w, h, a.dpi)
+            });
+            if let Some(edge) = edge {
+                window_fx::Drag::begin(hwnd, edge, lp);
+                return 0;
+            }
             let (id, drag) = app(|a| {
                 (
                     a.target(lp),
@@ -1201,38 +1410,23 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 });
                 SetCapture(hwnd);
                 InvalidateRect(hwnd, null(), 0);
-            } else if id == GRIP {
-                let mut point = zeroed();
-                GetCursorPos(&mut point);
-                app(|a| a.sizing = Some((point.x, point.y, a.zoom)));
-                SetCapture(hwnd);
             } else if id == NONE && drag {
                 SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
-            } else if id != PLOT {
+            } else if id != PLOT && id != NONE {
+                app(|a| {
+                    if a.animate && !a.mini && !a.docked {
+                        a.feedback.press(id, Instant::now());
+                    }
+                });
                 action(hwnd, id);
             }
         }
         WM_MOUSEMOVE => {
-            if let Some((x, y, z)) = app(|a| a.sizing) {
-                let mut point = zeroed();
-                GetCursorPos(&mut point);
-                let mut r = zeroed();
-                GetWindowRect(hwnd, &mut r);
-                let mut mi: MONITORINFO = zeroed();
-                mi.cbSize = size_of::<MONITORINFO>() as u32;
-                GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi);
-                app(|a| {
-                    let dx = (point.x - x) as f32 / W as f32;
-                    let dy = (point.y - y) as f32 / H as f32;
-                    let cap = ((mi.rcWork.right - mi.rcWork.left) as f32 / W as f32)
-                        .min((mi.rcWork.bottom - mi.rcWork.top) as f32 / H as f32)
-                        / a.dpi;
-                    a.zoom = (z + if dx.abs() > dy.abs() { dx } else { dy } / a.dpi)
-                        .clamp(0.85, cap.clamp(0.85, 1.8));
-                    a.scale = a.dpi * a.zoom;
-                });
-                resize(hwnd, r.left, r.top);
-                InvalidateRect(hwnd, null(), 0);
+            if let Some(drag) = app(|a| a.sizing) {
+                drag.update(hwnd, lp);
+                return 0;
+            }
+            if app(|a| a.window_fx.is_some()) {
                 return 0;
             }
             if app(|a| {
@@ -1253,6 +1447,9 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 let id = a.target(lp);
                 let redraw = id != a.hover || id == PLOT;
                 a.mouse = lp as i16 as f32 / a.scale;
+                if id != a.hover && a.animate && !a.mini && !a.docked {
+                    a.feedback.enter(id, Instant::now());
+                }
                 a.hover = id;
                 redraw
             });
@@ -1268,10 +1465,19 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             }
         }
         0x02a3 => {
-            app(|a| a.hover = NONE);
+            app(|a| {
+                a.hover = NONE;
+                if a.animate {
+                    a.feedback.enter(NONE, Instant::now());
+                }
+            });
             InvalidateRect(hwnd, null(), 0);
         }
         WM_SETCURSOR if lp & 0xffff == HTCLIENT as isize => {
+            if let Some(edge) = window_fx::pointer_edge(hwnd) {
+                SetCursor(LoadCursorW(null_mut(), edge.cursor()));
+                return 1;
+            }
             let cursor = match app(|a| a.hover) {
                 GRIP => IDC_SIZENWSE,
                 PLOT => IDC_CROSS,
@@ -1283,6 +1489,19 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
         }
         WM_KEYDOWN => {
             let key = wp as u16;
+            if key == VK_ESCAPE && app(|a| a.drawer()) {
+                action(hwnd, EXPAND);
+                return 0;
+            }
+            if key == VK_F8 && lp & (1 << 30) == 0 {
+                app(|a| {
+                    a.cycle_animation();
+                    a.animation_hint = true;
+                });
+                SetTimer(hwnd, 9, 1600, None);
+                InvalidateRect(hwnd, null(), 0);
+                return 0;
+            }
             if key == VK_F1 {
                 if lp & (1 << 30) == 0 {
                     let msg = app(|a| a.current_sample().explain(a.paused));
@@ -1482,7 +1701,12 @@ fn main() {
         let hwnd = CreateWindowExW(
             WS_EX_APPWINDOW,
             wc.lpszClassName,
-            w!("StillMeter 3.0 · 性能监视器"),
+            wide(concat!(
+                "StillMeter ",
+                env!("CARGO_PKG_VERSION"),
+                " · 性能监视器"
+            ))
+            .as_ptr(),
             WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX,
             x,
             y,
@@ -1508,6 +1732,12 @@ fn main() {
         update_tool_timer(hwnd);
         if let Some(seconds) = duration {
             SetTimer(hwnd, 4, seconds * 1000, None);
+        }
+        if duration.is_none() {
+            window_fx::start(hwnd, window_fx::Kind::Open);
+        }
+        if app(|a| a.updates.automatic) {
+            SetTimer(hwnd, 11, 6000, None);
         }
         ShowWindow(hwnd, SW_SHOWNORMAL);
         let mut m = zeroed();

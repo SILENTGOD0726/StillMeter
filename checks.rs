@@ -239,7 +239,7 @@ fn live_tools() {
         let h = CreateWindowExW(
             0,
             wc.lpszClassName,
-            w!("StillMeter 3.0 test"),
+            w!("StillMeter 3.0.1 test"),
             WS_POPUP,
             60,
             80,
@@ -563,7 +563,11 @@ fn v3_motion() {
             a.scale = 1.;
             a.dpi = 1.;
             a.restore();
-            a.animate = true;
+            a.system_animation = false;
+            a.apply_prefs(preferences::Prefs::parse("animation=true"));
+            assert!(a.animate);
+            a.sync_animation();
+            assert!(a.animate);
         });
         let h = CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
@@ -596,6 +600,21 @@ fn v3_motion() {
                 capture_to(a, &format!("build/v3/{name}.png"));
             }
             a.scale = 1.;
+            for (width, height) in [
+                (318, 132),
+                (318, 640),
+                (1000, 132),
+                (670, 415),
+                (549, 325),
+                (550, 326),
+            ] {
+                a.extent = (width as f32, height as f32);
+                assert_eq!(a.size(), (width, height));
+                assert!(a.drawer());
+                assert_eq!(a.drawer_hit(width as f32 - 81., 28.), EXPAND);
+                capture_to(a, &format!("build/v3/drawer-{width}-{height}.png"));
+            }
+            a.extent = (1000., 640.);
         });
         ShowWindow(h, SW_SHOWNOACTIVATE);
         RedrawWindow(h, null(), null_mut(), RDW_INVALIDATE | RDW_UPDATENOW);
@@ -667,12 +686,20 @@ fn v3_motion() {
             0,
             "idle animation must stop"
         );
-        app(|a| a.animate = false);
+        app(|a| {
+            a.animation = Some(false);
+            a.sync_animation();
+            assert!(!a.animate);
+        });
         SendMessageW(h, WM_KEYDOWN, 0x32, 0);
         pump(80);
         assert!(app(|a| a.motion.offset == [0.; 3] && a.motion.opacity == 0));
         app(|a| {
-            a.animate = true;
+            a.animation = None;
+            a.sync_animation();
+            assert!(!a.animate);
+            a.cycle_animation();
+            assert!(a.animate);
             a.paused = true;
         });
         if std::env::var_os("QA_RECORD").is_some() {
@@ -687,12 +714,33 @@ fn v3_motion() {
             pump(430);
             for (key, delay) in [
                 (0x31, 630),
-                (0x35, 130),
-                (0x32, 540),
+                (0x35, 670),
+                (0x32, 650),
                 (0x54, 640),
                 (0x43, 840),
-                (0x31, 560),
+                (0x31, 760),
             ] {
+                SendMessageW(h, WM_KEYDOWN, key, 0);
+                pump(delay);
+            }
+            let point = |x: isize, y: isize| x | (y << 16);
+            for (x, y, delay) in [
+                (843, 119, 570),
+                (927, 119, 600),
+                (768, 119, 640),
+                (104, 223, 550),
+                (108, 388, 650),
+                (106, 545, 610),
+            ] {
+                SendMessageW(h, WM_MOUSEMOVE, 0, point(x, y));
+                pump(170);
+                SendMessageW(h, WM_LBUTTONDOWN, 1, point(x, y));
+                SendMessageW(h, WM_LBUTTONUP, 0, point(x, y));
+                pump(delay);
+            }
+            SendMessageW(h, WM_KEYDOWN, VK_ESCAPE as usize, 0);
+            pump(430);
+            for (key, delay) in [(0x31, 140), (0x35, 140), (0x32, 160), (0x31, 510)] {
                 SendMessageW(h, WM_KEYDOWN, key, 0);
                 pump(delay);
             }
@@ -707,6 +755,37 @@ fn v3_motion() {
         }
         DestroyWindow(h);
         UnregisterClassW(wc.lpszClassName, wc.hInstance);
+        GdiplusShutdown(token);
+    }
+}
+
+#[test]
+#[ignore = "render the About panel with a simulated newer release, no network"]
+fn update_panel() {
+    unsafe {
+        std::fs::create_dir_all("build/v3").unwrap();
+        let mut token = 0;
+        let mut input: GdiplusStartupInput = zeroed();
+        input.GdiplusVersion = 1;
+        assert_eq!(GdiplusStartup(&mut token, &input, null_mut()), 0);
+        let mut a = App::new();
+        a.scale = 1.;
+        a.updates.automatic = true;
+        a.updates.available = Some(updates::example());
+        a.dialog = Some(Dialog::About);
+        for (x, y, id) in [
+            (390, 245, 73),
+            (590, 245, 78),
+            (500, 312, 79),
+            (500, 362, 76),
+            (370, 440, 74),
+            (560, 440, 75),
+            (200, 90, 71),
+        ] {
+            assert_eq!(a.target((x | (y << 16)) as LPARAM), id);
+        }
+        capture_to(&a, "build/v3/about-new.png");
+        drop(a);
         GdiplusShutdown(token);
     }
 }

@@ -7,7 +7,7 @@ RequestExecutionLevel user
 !include "FileFunc.nsh"
 
 !ifndef VERSION
-    !define VERSION "3.0.0"
+    !define VERSION "3.0.1"
 !endif
 !ifndef OUTPUT_DIR
     !define OUTPUT_DIR "dist\${VERSION}"
@@ -17,7 +17,8 @@ OutFile "${OUTPUT_DIR}\StillMeter-${VERSION}-Setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\StillMeter-3"
 SetCompressor /SOLID lzma
 BrandingText "StillMeter ${VERSION}   /   SILENTGOD0726"
-VIProductVersion "3.0.0.0"
+VIProductVersion "3.0.1.0"
+VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "ProductName" "StillMeter"
 VIAddVersionKey "FileDescription" "StillMeter Installer"
 VIAddVersionKey "FileVersion" "${VERSION}"

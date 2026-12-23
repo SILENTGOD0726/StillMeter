@@ -1,9 +1,9 @@
 [package]
 name = "stillmeter"
-version = "3.0.0"
+version = "3.0.1"
 edition = "2021"
 authors = ["SILENTGOD0726"]
-description = "Offline, low-overhead performance monitor for Windows"
+description = "Low-overhead Windows performance monitor with local sampling"
 repository = "https://github.com/SILENTGOD0726/StillMeter"
 publish = false
 

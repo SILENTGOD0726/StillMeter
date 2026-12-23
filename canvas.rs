@@ -212,6 +212,14 @@ impl Canvas {
     pub fn right(&self, x: f32, y: f32, w: f32, size: f32, c: u32, t: &str) {
         self.text(x, y, w, size, false, c, t, DT_RIGHT);
     }
+    pub fn shadow_strip(&self, x: i32, y: i32, w: i32, h: i32, alpha: u32) {
+        unsafe {
+            let mut brush = null_mut();
+            GdipCreateSolidFill((alpha.min(255) << 24) | 0x0e3733, &mut brush);
+            GdipFillRectangle(self.g, brush.cast(), x as f32, y as f32, w as f32, h as f32);
+            GdipDeleteBrush(brush.cast());
+        }
+    }
     pub fn shade(&self) {
         unsafe {
             let mut b = null_mut();

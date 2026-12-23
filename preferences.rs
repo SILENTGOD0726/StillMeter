@@ -2,6 +2,9 @@ use crate::App;
 use std::{io, path::PathBuf};
 #[derive(Debug)]
 pub struct Prefs {
+    pub animation: Option<bool>,
+    pub auto_update: bool,
+    pub extent: (f32, f32),
     pub location: Option<(i32, i32)>,
     pub zoom: f32,
     pub mini: bool,
@@ -33,6 +36,16 @@ impl Prefs {
         let num = |k: &str| value(k).and_then(|v| v.parse::<i32>().ok());
         let yes = |k: &str| value(k) == Some("true");
         Self {
+            extent: (
+                num("drawer_width")
+                    .unwrap_or(crate::view::W)
+                    .clamp(crate::view::DRAWER_W, crate::view::W) as f32,
+                num("drawer_height")
+                    .unwrap_or(crate::view::H)
+                    .clamp(crate::view::DRAWER_H, crate::view::H) as f32,
+            ),
+            auto_update: value("check_updates") != Some("false"),
+            animation: value("animation").and_then(|v| v.parse().ok()),
             location: num("x")
                 .zip(num("y"))
                 .filter(|(x, y)| x.unsigned_abs() < 100000 && y.unsigned_abs() < 100000),
@@ -86,6 +99,17 @@ impl Prefs {
             a.position.0,a.position.1,(a.zoom*100.).round(),a.mini,a.monitor.gpu_requested(),a.custom,a.last_custom,a.selected,a.range);
         use std::fmt::Write;
         writeln!(text, "mahm_channels={}", a.monitor.channels_enabled()).unwrap();
+        writeln!(
+            text,
+            "drawer_width={}\ndrawer_height={}",
+            a.extent.0.round(),
+            a.extent.1.round()
+        )
+        .unwrap();
+        if let Some(enabled) = a.animation {
+            writeln!(text, "animation={enabled}").unwrap();
+        }
+        writeln!(text, "check_updates={}", a.updates.automatic).unwrap();
         let cfg = a.cleaner.options;
         let d = a.dock_config;
         write!(text, "advanced_sensors={}\nclean_targets={}\nclean_threshold_on={}\nclean_percent={}\nclean_timer_on={}\nclean_minutes={}\ndock_display={}\ndock_right={}\ndock_top={}\ndock_groups={}\n",
@@ -107,6 +131,12 @@ fn corrupt_settings() {
     assert_eq!(p.zoom, 0.85);
     assert_eq!((p.selected, p.range), (0, 2));
     let defaults = Prefs::parse("");
+    assert_eq!(defaults.animation, None);
+    assert!(defaults.auto_update);
+    assert!(!Prefs::parse("check_updates=false").auto_update);
+    assert_eq!(Prefs::parse("animation=true").animation, Some(true));
+    assert_eq!(Prefs::parse("animation=false").animation, Some(false));
+    assert_eq!(Prefs::parse("animation=other").animation, None);
     assert!(!defaults.channels && !defaults.advanced && defaults.gpu);
     assert!(!Prefs::parse("gpu=false").gpu);
     assert!(Prefs::parse("welcomed=false").gpu);

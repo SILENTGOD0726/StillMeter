@@ -1,6 +1,9 @@
 use crate::{canvas::*, identity, monitor::*, App};
 pub const W: i32 = 1000;
 pub const H: i32 = 640;
+pub const DRAWER_W: i32 = 318;
+pub const DRAWER_H: i32 = 132;
+pub const EXPAND: usize = 77;
 pub const MINI: (i32, i32) = (354, 70);
 pub const RANGES: [u64; 3] = [60, 300, 900];
 pub const NAMES: [&str; 5] = ["CPU", "内存", "磁盘", "网络", "GPU"];
@@ -178,7 +181,22 @@ fn bound(i: usize, peak: f64) -> f64 {
 fn clock(t: &windows_sys::Win32::Foundation::SYSTEMTIME) -> String {
     format!("{:02}:{:02}:{:02}", t.wHour, t.wMinute, t.wSecond)
 }
+fn tint(a: u32, b: u32, t: f32) -> u32 {
+    let channel = |n: u32| {
+        let x = ((a >> n) & 255) as f32;
+        let y = ((b >> n) & 255) as f32;
+        ((x + (y - x) * t.clamp(0., 1.)).round() as u32) << n
+    };
+    channel(0) | channel(8) | channel(16)
+}
 impl App {
+    fn heat(&self, id: usize) -> f32 {
+        if self.animate {
+            self.feedback.heat(id)
+        } else {
+            (self.hover == id) as u8 as f32
+        }
+    }
     // Keep real timestamps, break lines across pauses and unavailable readings.
     fn graph(&self, c: &Canvas, i: usize, rect: [f32; 4], span: f64, ceiling: f64, large: bool) {
         let [x, y, w, h] = rect;
@@ -333,18 +351,34 @@ impl App {
             .clamp(5., 60.);
         if area == 0 {
             let top = 103. + self.selected as f32 * 81. + self.motion.offset[1];
-            c.rect(12., top + 2., 209., 73., 15., 0xe0e8ea);
-            c.rect(12., top, 209., 73., 15., WHITE);
+            let inset = 3.0 * self.feedback.down(self.selected);
+            c.rect(
+                12. + inset,
+                top + 2. + inset,
+                209. - inset * 2.,
+                73. - inset * 2.,
+                15.,
+                0xdce6e7,
+            );
+            c.rect(
+                12. + inset,
+                top + inset,
+                209. - inset * 2.,
+                73. - inset * 2.,
+                15.,
+                WHITE,
+            );
         }
         for j in 0..5 {
             let y = 99. + j as f32 * 81.;
             let chosen = j == self.selected && area == 0;
-            if !chosen && self.hover == j {
-                c.rect(13., y + 5., 207., 71., 14., 0xe4ecee);
+            let heat = self.heat(j);
+            if !chosen && heat > 0. {
+                c.rect(13., y + 5., 207., 71., 14., tint(0xeff4f5, 0xdbe9e8, heat));
             }
             let disabled = j == 4 && !self.monitor.enabled();
             let col = if disabled { MUTE } else { PALETTE[j] };
-            metric_icon(c, j, 29., y + 19., col);
+            metric_icon(c, j, 29., y + 19. - heat * 1.6, col);
             c.text(
                 54.,
                 y + 27.,
@@ -391,7 +425,22 @@ impl App {
     }
     fn tabs(&self, c: &Canvas, area: usize) {
         let tab_x = 255. + area as f32 * 98. + self.motion.offset[0];
-        c.rect(tab_x + 3., 16., 90., 38., 12., 0xe1efed);
+        let id = [
+            31,
+            30,
+            32,
+            crate::tools_view::SENSOR_TAB,
+            crate::tools_view::MEMORY_TAB,
+        ][area];
+        let press = self.feedback.down(id);
+        c.rect(
+            tab_x + 3. + 2. * press,
+            16. + press,
+            90. - 4. * press,
+            38. - 2. * press,
+            12.,
+            tint(0xe1efed, 0xc1e3dc, press),
+        );
         for (j, name) in ["实时监控", "程序占用", "硬件信息", "传感器", "内存管理"]
             .iter()
             .enumerate()
@@ -405,8 +454,9 @@ impl App {
                 crate::tools_view::SENSOR_TAB,
                 crate::tools_view::MEMORY_TAB,
             ][j];
-            if self.hover == id && !active {
-                c.rect(x + 2., 16., 92., 38., 10., 0xf0f4f5);
+            let heat = self.heat(id);
+            if heat > 0. && !active {
+                c.rect(x + 2., 16., 92., 38., 10., tint(BG, 0xe4efef, heat));
             }
             c.text(
                 x,
@@ -414,7 +464,7 @@ impl App {
                 96.,
                 15.,
                 active,
-                if active { BLUE } else { MUTE },
+                if active { BLUE } else { tint(MUTE, BLUE, heat) },
                 name,
                 1,
             );
@@ -424,7 +474,8 @@ impl App {
         c.rect(738., 99., 222., 39., 12., 0xecf0f2);
         let sel = 741. + 74. * self.range as f32 + self.motion.offset[2];
         c.rect(sel, 103., 68., 32., 9., 0xd9e1e4);
-        c.rect(sel, 102., 68., 32., 9., WHITE);
+        let down = self.feedback.down(self.range + 5);
+        c.rect(sel, 102. + down, 68., 32., 9., tint(WHITE, 0xd5ebe5, down));
         for (j, name) in ["1 分钟", "5 分钟", "15 分钟"].iter().enumerate() {
             let x = 738. + j as f32 * 74.;
             c.text(
@@ -433,10 +484,10 @@ impl App {
                 74.,
                 13.,
                 j == self.range,
-                if j == self.range || self.hover == j + 5 {
+                if j == self.range {
                     BLUE
                 } else {
-                    MUTE
+                    tint(MUTE, BLUE, self.heat(j + 5))
                 },
                 name,
                 1,
@@ -455,13 +506,31 @@ impl App {
             c.logo(25., 22., 46.);
         }
         c.text(89., 34., 142., 22., true, INK, "StillMeter", 0);
-        c.label(90., 60., 136., 12., MUTE, "性能监视器  3.0");
+        let sub = if self.animation_hint {
+            match self.animation {
+                Some(true) => "动画 · 始终开启",
+                Some(false) => "动画 · 已关闭",
+                None if self.animate => "跟随系统 · 开",
+                None => "跟随系统 · 关",
+            }
+        } else {
+            "性能监视器"
+        };
+        c.label(
+            90.,
+            60.,
+            136.,
+            12.,
+            if self.animation_hint { BLUE } else { MUTE },
+            sub,
+        );
         c.rect(23., 88., 186., 1., 0., 0xdce5e7);
         self.rail(c, area, &s);
         c.rect(23., 514., 186., 1., 0., 0xdce5e7);
         for (id, y) in [(RATE, 545.), (33, 602.)] {
-            if self.hover == id {
-                c.rect(13., y - 20., 207., 40., 11., 0xe1e9eb);
+            let heat = self.heat(id);
+            if heat > 0. {
+                c.rect(13., y - 20., 207., 40., 11., tint(0xeff4f5, 0xd7e7e7, heat));
             }
         }
         c.ring(37., 545., 8., 1.45, MUTE);
@@ -484,7 +553,11 @@ impl App {
         c.ring(37., 602., 8., 1.45, MUTE);
         c.dot(37., 598., 1.05, MUTE);
         c.rect(36.2, 601., 1.6, 5.5, 0.8, MUTE);
-        c.label(58., 602., 128., 14., INK, "关于与更新");
+        c.label(58., 602., 100., 14., INK, "关于与更新");
+        if self.updates.available.is_some() {
+            c.rect(139., 590., 52., 24., 12., BLUE);
+            c.center(139., 602., 52., 12., WHITE, "有新版");
+        }
         c.plot(
             &[(199., 598.), (203., 602.), (199., 606.)],
             1.35,
@@ -494,14 +567,15 @@ impl App {
         self.tabs(c, area);
         c.rect(260., 70., 708., 1., 0., LINE);
         for (id, x, w) in [(SIZE, 765., 98.), (MIN, 895., 42.), (CLOSE, 943., 43.)] {
-            if self.hover == id {
+            let heat = self.heat(id);
+            if heat > 0. {
                 c.rect(
                     x,
                     16.,
                     w,
                     38.,
                     9.,
-                    if id == CLOSE { 0xffe6df } else { 0xe6eeea },
+                    tint(BG, if id == CLOSE { 0xffe6df } else { 0xe6eeea }, heat),
                 );
             }
         }
@@ -542,8 +616,17 @@ impl App {
             MUTE,
             &format!("{}     /     {} 条记录", clock(&s.time), self.data.len()),
         );
-        if self.hover == PAUSE {
-            c.rect(712., 583., 92., 42., 10., 0xe9f1eb);
+        let down = self.feedback.down(PAUSE);
+        let heat = self.heat(PAUSE);
+        if heat + down > 0. {
+            c.rect(
+                712. + down * 2.,
+                583. + down * 2.,
+                92. - down * 4.,
+                42. - down * 4.,
+                10.,
+                tint(tint(BG, 0xe0efeb, heat), 0xb5ddd1, down),
+            );
         }
         if self.paused {
             c.center(720., 604., 24., 14., INK, "▶");
@@ -566,11 +649,7 @@ impl App {
             147.,
             42.,
             13.,
-            if self.hover == SAVE {
-                0x105746
-            } else {
-                0x155c57
-            },
+            tint(0x155c57, 0x007c6b, self.heat(SAVE)),
         );
         c.line(844., 595., 844., 606., 1.6, WHITE);
         c.plot(
@@ -586,6 +665,8 @@ impl App {
             None,
         );
         c.text(865., 604., 85., 14., true, WHITE, "导出日志", 0);
+        c.rect(993., 302., 3., 36., 1.5, 0xb7cbca);
+        c.rect(476., 632., 48., 3., 1.5, 0xb7cbca);
         for j in [0., 5., 10.] {
             c.line(
                 982. + j,
@@ -600,7 +681,7 @@ impl App {
     fn dashboard(&self, c: &Canvas) {
         let i = self.selected;
         let s = self.current_sample();
-        let span = RANGES[self.range] as f64;
+        let span = self.motion.span(self.range);
 
         c.text(
             272.,
@@ -721,8 +802,9 @@ impl App {
                 ),
             ],
         };
-        if i == 0 && self.hover == crate::tools_view::CPU_DETAIL {
-            c.rect(629., 185., 162., 76., 12., 0xeaf3f2);
+        let heat = self.heat(crate::tools_view::CPU_DETAIL);
+        if i == 0 && heat > 0. {
+            c.rect(629., 185., 162., 76., 12., tint(BG, 0xdff1ed, heat));
         }
         c.rect(617., 197., 1., 52., 0., LINE);
         for (j, (name, v)) in stats.iter().enumerate() {
@@ -756,7 +838,7 @@ impl App {
                 format!("{tick:.0}%")
             };
             c.right(901., y, 56., 12., MUTE, &t);
-            let sec = RANGES[self.range] * (4 - j) / 4;
+            let sec = (span * (4 - j) as f64 / 4.).round() as u64;
             let t = if j == 4 {
                 if self.paused {
                     "暂停".into()
@@ -829,12 +911,189 @@ impl App {
         c.unclip();
         self.hwscroll.draw(c, self.hover == BAR);
     }
+    // A drawer reflows at natural type sizes instead of cropping dashboard controls.
+    fn drawer_cells(&self) -> Vec<(usize, [f32; 4])> {
+        let (w, h) = self.extent;
+        let mut cells = Vec::with_capacity(5);
+        if h >= 326. && w < 550. {
+            let step = (h - 68.) / 5.;
+            for i in 0..5 {
+                cells.push((i, [12., 53. + step * i as f32, w - 24., step - 4.]));
+            }
+        } else {
+            let all = [0, 1, 2, 3, 4];
+            let short = [0, 1, if self.monitor.enabled() { 4 } else { 3 }];
+            let indices: &[usize] = if w >= 550. { &all } else { &short };
+            let step = (w - 24.) / indices.len() as f32;
+            for (j, &i) in indices.iter().enumerate() {
+                cells.push((
+                    i,
+                    [12. + step * j as f32, 54., step - 3., (h - 69.).min(132.)],
+                ));
+            }
+        }
+        cells
+    }
+
+    pub fn drawer_hit(&self, x: f32, y: f32) -> usize {
+        let (w, _) = self.extent;
+        if (9.0..=47.0).contains(&y) {
+            if x > w - 48. {
+                return CLOSE;
+            }
+            if x > w - 122. {
+                return EXPAND;
+            }
+        }
+        for (i, [l, top, width, height]) in self.drawer_cells() {
+            if (l..l + width).contains(&x) && (top..top + height).contains(&y) {
+                return i;
+            }
+        }
+        NONE
+    }
+
+    fn drawer_view(&self, c: &Canvas) {
+        let (w, h) = self.extent;
+        let s = self.current_sample();
+        c.rect(0., 0., w, h, 0., 0xeff4f5);
+        c.logo(16., 12., 32.);
+        c.text(55., 28., 112., 17., true, INK, "StillMeter", 0);
+        if w > 405. {
+            let (label, col) = if self.paused {
+                ("已暂停", 0xc37a2b)
+            } else {
+                ("监控中", BLUE)
+            };
+            c.dot(172., 28., 3.6, col);
+            c.label(182., 28., 78., 13., MUTE, label);
+        }
+        c.rect(
+            w - 121.,
+            12.,
+            72.,
+            32.,
+            10.,
+            tint(0xddece8, 0xc4e0d9, self.heat(EXPAND)),
+        );
+        c.center(w - 121., 28., 72., 13., BLUE, "展开  ↗");
+        c.center(
+            w - 46.,
+            28.,
+            34.,
+            19.,
+            tint(MUTE, 0xb63c30, self.heat(CLOSE)),
+            "×",
+        );
+        let vertical = h >= 326. && w < 550.;
+        for (i, [x, y, width, height]) in self.drawer_cells() {
+            let heat = self.heat(i);
+            let color = PALETTE[i];
+            let disabled = i == 4 && !self.monitor.enabled();
+            let value = if disabled {
+                "未开启".to_owned()
+            } else {
+                compact(i, s.value(i))
+            };
+            c.rect(x, y, width, height, 11., tint(WHITE, 0xe0f1ed, heat));
+            if vertical {
+                let cy = y + height * 0.5;
+                metric_icon(c, i, x + 16., cy - 8., color);
+                c.label(x + 42., cy, 58., 14., INK, NAMES[i]);
+                c.right(
+                    x + width - 139.,
+                    cy,
+                    123.,
+                    if matches!(i, 2 | 3) { 15. } else { 19. },
+                    INK,
+                    &value,
+                );
+                if !disabled {
+                    let peak = self
+                        .data
+                        .iter()
+                        .rev()
+                        .take(64)
+                        .map(|p| p.value(i))
+                        .fold(0., f64::max);
+                    self.graph(
+                        c,
+                        i,
+                        [x + 99., cy - 13., width - 239., 26.],
+                        20.,
+                        bound(i, peak),
+                        false,
+                    );
+                }
+            } else {
+                c.dot(x + 14., y + 17., 3.4, color);
+                c.label(x + 24., y + 17., width - 30., 13., MUTE, NAMES[i]);
+                let size = if matches!(i, 2 | 3) && width < 137. {
+                    12.
+                } else if width < 134. {
+                    17.
+                } else {
+                    21.
+                };
+                c.text(x + 10., y + 43., width - 15., size, true, INK, &value, 0);
+                if height > 72. && !disabled {
+                    let peak = self
+                        .data
+                        .iter()
+                        .rev()
+                        .take(64)
+                        .map(|p| p.value(i))
+                        .fold(0., f64::max);
+                    self.graph(
+                        c,
+                        i,
+                        [x + 11., y + 60., width - 22., height - 69.],
+                        20.,
+                        bound(i, peak),
+                        false,
+                    );
+                }
+            }
+        }
+        if !vertical && h >= 258. {
+            let top = 194.;
+            let i = self.selected;
+            let span = RANGES[self.range] as f64;
+            let peak = self
+                .data
+                .iter()
+                .rev()
+                .take_while(|p| s.tick.saturating_duration_since(p.tick).as_secs_f64() <= span)
+                .map(|p| p.value(i))
+                .fold(0., f64::max);
+            c.rect(12., top, w - 24., h - top - 15., 13., WHITE);
+            c.text(29., top + 22., 90., 14., true, PALETTE[i], NAMES[i], 0);
+            c.right(
+                w - 212.,
+                top + 22.,
+                182.,
+                13.,
+                MUTE,
+                &format!("最近 {} 分钟", RANGES[self.range] / 60),
+            );
+            if h >= 290. && !(i == 4 && !self.monitor.enabled()) {
+                let plot = [29., top + 44., w - 58., h - top - 75.];
+                c.line(29., h - 31., w - 29., h - 31., 1., LINE);
+                self.graph(c, i, plot, span, bound(i, peak), false);
+            }
+        }
+        c.rect(w * 0.5 - 24., h - 9., 48., 3., 1.5, 0x9ab4b1);
+        c.rect(w - 8., h * 0.5 - 15., 3., 30., 1.5, 0x9ab4b1);
+    }
     pub fn draw(&self, c: &Canvas) {
         if self.docked {
             return self.draw_dock(c);
         }
         if self.mini {
             return self.mini_view(c);
+        }
+        if self.drawer() {
+            return self.drawer_view(c);
         }
         self.frame(c);
         if self.tools_page == crate::tools_view::MEMORY_TAB {
@@ -855,7 +1114,7 @@ impl App {
             identity::welcome(c, p, self.hover);
         }
         if let Some(ref d) = self.dialog {
-            d.draw(c, self.hover);
+            d.draw(c, self.hover, self.animation, self.animate, &self.updates);
         }
     }
 }
