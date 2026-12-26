@@ -54,7 +54,7 @@ cargo test --locked limited_token_reports_privilege_failure -- --ignored --nocap
 
 打包脚本先运行常规测试，再构建发布版，生成 `dist\<版本号>` 下的 EXE、安装器、便携 ZIP 和 SHA-256 清单。发布前在无已安装副本的标准账户检查两项快捷方式的选中和取消状态。静默测试可用 `/S /NoDesktop /NoStartMenu`。用两个快捷方式各启动一次，检查目标和图标，重启确认偏好恢复。便携版应能单独运行。
 
-`direct_controls_window` 验证鼠标入口，并检查字母、数字、空格及 F1–F12 的按下和长按不会触发监控命令。`native_scroll` 用独立 HWND 向实际窗口过程发送滚轮、细分滚动、拖动和按键消息。它不代替实体鼠标和触控板验收。`controlled_window` 只操作测试子程序。`live_view` 约需 65 秒，调用应用绘制代码保存真实采样结果。输出在 `build/qa110`，包含本机进程信息，不要公开上传。`measure.ps1` 获取进程 CPU 时间增量并按墙钟时间与逻辑处理器数归一化，内存取自 Windows 性能计数器。
+`direct_controls_window` 验证鼠标入口、曲线拖动与释放、同一时刻切换指标、返回实时和传感器说明，并检查字母、数字、空格及 F1–F12 的按下和长按不会触发监控命令。`native_scroll` 用独立 HWND 向实际窗口过程发送滚轮、细分滚动、拖动和按键消息。它不代替实体鼠标和触控板验收。`controlled_window` 只操作测试子程序。`live_view` 约需 65 秒，调用应用绘制代码保存真实采样结果。输出在 `build/qa110`，包含本机进程信息，不要公开上传。`measure.ps1` 获取进程 CPU 时间增量并按墙钟时间与逻辑处理器数归一化，内存取自 Windows 性能计数器。
 
 `live_tools` 在 `build/qa122` 保存传感器、逐通道视图和清理记录，使用测试进程重新访问 128 MiB 内存。测试会注册并移除临时托盘图标，不执行全系统清理。使用 Afterburner 时可按 CSV 中的 `mahm_unix_s` 对齐源端轮询时间。MAHM 读取以本机 SDK 的 `Include/MAHMSharedMemory.h` v2 布局为准，无需分发该头文件。
 

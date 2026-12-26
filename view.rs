@@ -1,4 +1,7 @@
 pub const SCREENSHOT: usize = 151;
+pub const PEAK: usize = 153;
+pub const LIVE: usize = 154;
+pub const OPEN_SHOTS: usize = 155;
 pub const READ_SOURCES: usize = 152;
 use crate::{canvas::*, identity, monitor::*, App};
 pub const W: i32 = 1000;
@@ -54,7 +57,8 @@ pub fn hit(mini: bool, x: i32, y: i32) -> usize {
         (814..=961, 581..=626) => SAVE,
         (978..=1000, 618..=640) => GRIP,
         (738..=959, 100..=139) => 5 + ((x - 738) / 74) as usize,
-        (278..=897, 284..=494) => PLOT,
+        (278..=898, 284..=494) => PLOT,
+        (765..=959, 530..=565) => PEAK,
         _ => NONE,
     }
 }
@@ -206,7 +210,13 @@ impl App {
     // Keep real timestamps, break lines across pauses and unavailable readings.
     fn graph(&self, c: &Canvas, i: usize, rect: [f32; 4], span: f64, ceiling: f64, large: bool) {
         let [x, y, w, h] = rect;
-        let end = self.data.back().unwrap().tick;
+        let pin = self.review_sample();
+        let last_idx = match pin {
+            Some(_) if large => self.review_end(),
+            Some(point) => self.data.partition_point(|s| s.tick <= point.tick) - 1,
+            None => self.data.len() - 1,
+        };
+        let end = self.data[last_idx].tick;
         let mut path = Vec::new();
         let mut gap = false;
         let col = if large {
@@ -222,7 +232,17 @@ impl App {
         };
         let fill = (i < 5).then_some((y, y + h));
         let mut tip = None;
-        for s in self.data.iter().rev() {
+        let focus = if !large {
+            None
+        } else if let Some(p) = pin {
+            Some(p.tick)
+        } else if self.hover == PLOT {
+            self.point_at(self.mouse, span)
+                .map(|idx| self.data[idx].tick)
+        } else {
+            None
+        };
+        for s in self.data.iter().take(last_idx + 1).rev() {
             let age = end.duration_since(s.tick).as_secs_f64();
             if age > span {
                 break;
@@ -247,18 +267,17 @@ impl App {
                 y + h * (1. - (v / ceiling).clamp(0., 1.) as f32),
             );
             path.push(p);
-            if large
-                && i != 5
-                && self.hover == PLOT
-                && tip.map_or(true, |(u, _, _): (f32, f32, &Sample)| {
-                    (p.0 - self.mouse).abs() < (u - self.mouse).abs()
-                })
-            {
+            if focus == Some(s.tick) {
                 tip = Some((p.0, p.1, s));
             }
         }
         c.plot(&path, if large { 2.15 } else { 1.55 }, col, fill);
-        let last = self.current_sample();
+        // Read the endpoint directly. Cloning a full hardware snapshot per
+        // sparkline also duplicates all per-core rows during every animation frame.
+        let last = &self.data[last_idx];
+        let fresh = pin.is_some()
+            || self.paused
+            || last.tick.elapsed().as_millis() <= u128::from(last.period_ms) * 3 + 1000;
         let v = if i == 5 {
             last.read
         } else if i == 6 {
@@ -266,7 +285,7 @@ impl App {
         } else {
             last.value(i)
         };
-        if v.is_finite() {
+        if fresh && v.is_finite() {
             let py = y + h * (1. - (v / ceiling).clamp(0., 1.) as f32);
             if large {
                 c.dot(x + w, py, 7., WHITE);
@@ -277,13 +296,17 @@ impl App {
             c.line(px, y, px, y + h, 1., 0xadb6c1);
             c.dot(px, py, 6., WHITE);
             c.dot(px, py, 4., col);
-            let left = (px - 84.).clamp(x, x + w - 168.);
+            if pin.is_some() || i == 5 {
+                return;
+            }
+            let tw = if i == 6 { 238. } else { 178. };
+            let left = (px - tw * 0.5).clamp(x, x + w - tw);
             let ty = if py < y + 60. { py + 13. } else { py - 46. };
-            c.rect(left, ty, 168., 32., 8., INK);
+            c.rect(left, ty, tw, 32., 8., INK);
             c.center(
                 left,
                 ty + 16.,
-                168.,
+                tw,
                 12.,
                 WHITE,
                 &if i == 6 {
@@ -304,12 +327,12 @@ impl App {
         {
             let x = 15. + j as f32 * 98.;
             c.dot(x + 3., 21., 3., PALETTE[i]);
-            c.label(x + 12., 21., 74., 12., MUTE, NAMES[i]);
+            c.label(x + 12., 21., 76., 13., MUTE, NAMES[i]);
             c.text(
                 x,
                 44.,
                 93.,
-                if i == 3 { 14. } else { 18. },
+                if i == 3 { 14. } else { 20. },
                 true,
                 INK,
                 &compact(i, s.value(i)),
@@ -340,6 +363,8 @@ impl App {
         );
         if self.paused {
             c.rect(0., 67., 354., 3., 0., 0xe69b35);
+            c.rect(58., 10., 39., 21., 6., 0xffeed6);
+            c.center(58., 20.5, 39., 11.5, 0x8b520b, "暂停");
         }
     }
     pub fn moving_controls(&self, c: &Canvas) {
@@ -349,13 +374,18 @@ impl App {
         } else {
             if area == 0 {
                 c.rect(2., 96., 230., 414., 0., 0xeff4f5);
-                self.rail(c, area, &self.current_sample());
+                if let Some(point) = self.review_sample() {
+                    self.rail(c, area, point);
+                } else {
+                    self.rail(c, area, &self.current_sample());
+                }
             }
             c.rect(254., 12., 492., 47., 0., BG);
             self.tabs(c, area);
         }
     }
     fn rail(&self, c: &Canvas, area: usize, s: &Sample) {
+        let upto = self.data.partition_point(|a| a.tick <= s.tick);
         let span = s
             .tick
             .saturating_duration_since(self.data.front().unwrap().tick)
@@ -427,6 +457,7 @@ impl App {
                 let max = self
                     .data
                     .iter()
+                    .take(upto)
                     .rev()
                     .take_while(|a| s.tick.duration_since(a.tick).as_secs_f64() <= span)
                     .map(|a| a.value(j))
@@ -520,7 +551,7 @@ impl App {
         c.text(89., 34., 142., 22., true, INK, "StillMeter", 0);
         c.label(90., 60., 136., 12., MUTE, "性能监视器");
         c.rect(23., 88., 186., 1., 0., 0xdce5e7);
-        self.rail(c, area, &s);
+        self.rail(c, area, self.review_sample().unwrap_or(&s));
         c.rect(23., 514., 186., 1., 0., 0xdce5e7);
         for (id, y) in [(RATE, 545.), (33, 602.)] {
             let heat = self.heat(id);
@@ -625,7 +656,15 @@ impl App {
             },
         );
         if let Some(msg) = self.status_hint {
-            c.label(354., 604., 96., 13., BLUE, msg);
+            c.rect(
+                350.,
+                585.,
+                99.,
+                38.,
+                9.,
+                tint(0xe7f2ef, 0xd0e7e2, self.heat(OPEN_SHOTS)),
+            );
+            c.center(350., 604., 99., 13., BLUE, msg);
         } else {
             c.label(354., 594., 96., 12., MUTE, &clock(&s.time));
             c.label(
@@ -742,8 +781,12 @@ impl App {
     }
     fn dashboard(&self, c: &Canvas) {
         let i = self.selected;
-        let s = self.current_sample();
-        let span = self.motion.span(self.range);
+        let now = self.current_sample();
+        let reviewing = self.review_sample();
+        let s = reviewing.unwrap_or(&now);
+        let end_idx = self.review_end();
+        let end = &self.data[end_idx];
+        let span = self.plot_span();
 
         c.text(
             272.,
@@ -785,6 +828,39 @@ impl App {
         };
         c.label(273., 157., 682., 14., MUTE, &info);
         self.time_picker(c);
+        if reviewing.is_some() {
+            c.rect(446., 100., 277., 38., 11., 0xe6f3ef);
+            c.text(
+                459.,
+                119.,
+                140.,
+                14.,
+                true,
+                BLUE,
+                &format!("回看  {}.{:03}", clock(&s.time), s.time.wMilliseconds),
+                0,
+            );
+            c.rect(
+                598.,
+                103.,
+                122.,
+                32.,
+                9.,
+                tint(0x16655e, 0x0d4642, self.heat(LIVE)),
+            );
+            c.center(
+                598.,
+                119.,
+                122.,
+                14.,
+                WHITE,
+                if self.paused {
+                    "返回最新"
+                } else {
+                    "返回实时"
+                },
+            );
+        }
         if i == 4 && !self.monitor.enabled() {
             c.rect(273., 202., 686., 315., 20., 0xe8f1eb);
             identity::mark(c, 320., 261., 1.5, BLUE);
@@ -808,31 +884,27 @@ impl App {
             c.center(320., 433., 164., 15., WHITE, "开启 GPU 监控");
             return;
         }
-        let (mut sum, mut peak, mut n) = (0., 0f64, 0);
+        let (mut sum, mut peak, mut n, mut strongest) = (0., 0f64, 0, 0f64);
+        let mut earliest = end.tick;
         for a in self
             .data
             .iter()
+            .take(end_idx + 1)
             .rev()
-            .take_while(|a| s.tick.duration_since(a.tick).as_secs_f64() <= span)
+            .take_while(|a| end.tick.duration_since(a.tick).as_secs_f64() <= span)
         {
             let v = a.value(i);
             if v.is_finite() {
+                earliest = a.tick;
                 sum += v;
                 n += 1;
                 peak = peak.max(v);
+                if i == 2 {
+                    strongest = strongest.max(a.read.max(a.write));
+                }
             }
         }
-        let mut ceiling = bound(i, peak);
-        if i == 2 {
-            let strongest = self
-                .data
-                .iter()
-                .rev()
-                .take_while(|a| s.tick.duration_since(a.tick).as_secs_f64() <= span)
-                .map(|a| a.read.max(a.write))
-                .fold(0., f64::max);
-            ceiling = bound(i, strongest);
-        }
+        let ceiling = bound(i, if i == 2 { strongest } else { peak });
         let (num, unit) = val(i, s.value(i));
         let nw = c.text(269., 222., 244., 60., true, INK, &num, 0);
         c.label(
@@ -856,9 +928,23 @@ impl App {
             ],
             _ => [
                 if s.cpu_mhz.is_finite() {
-                    ("本次最高频率  ›", crate::tools_view::ghz(s.cpu_mhz))
+                    (
+                        if reviewing.is_some() {
+                            "本次最高频率"
+                        } else {
+                            "本次最高频率  ›"
+                        },
+                        crate::tools_view::ghz(s.cpu_mhz),
+                    )
                 } else {
-                    ("最忙逻辑处理器  ›", compact(0, s.native.busiest()))
+                    (
+                        if reviewing.is_some() {
+                            "最忙逻辑处理器"
+                        } else {
+                            "最忙逻辑处理器  ›"
+                        },
+                        compact(0, s.native.busiest()),
+                    )
                 },
                 (
                     "平均 / 峰值",
@@ -871,7 +957,7 @@ impl App {
             ],
         };
         let heat = self.heat(crate::tools_view::CPU_DETAIL);
-        if i == 0 && heat > 0. {
+        if i == 0 && reviewing.is_none() && heat > 0. {
             c.rect(629., 185., 162., 76., 12., tint(BG, 0xdff1ed, heat));
         }
         c.rect(617., 197., 1., 52., 0., LINE);
@@ -907,7 +993,21 @@ impl App {
             };
             c.right(901., y, 56., 12., MUTE, &t);
             let sec = (span * (4 - j) as f64 / 4.).round() as u64;
-            let t = if j == 4 {
+            let t = if reviewing.is_some() {
+                let t = end.time;
+                let total = (u64::from(t.wHour) * 3600
+                    + u64::from(t.wMinute) * 60
+                    + u64::from(t.wSecond)
+                    + 86400
+                    - sec)
+                    % 86400;
+                format!(
+                    "{:02}:{:02}:{:02}",
+                    total / 3600,
+                    total / 60 % 60,
+                    total % 60
+                )
+            } else if j == 4 {
                 if self.paused {
                     "暂停".into()
                 } else {
@@ -920,7 +1020,7 @@ impl App {
             } else {
                 format!("{}分{}秒", sec / 60, sec % 60)
             };
-            c.center(238. + j as f32 * 155., 523., 80., 12., MUTE, &t);
+            c.center(238. + j as f32 * 155., 512., 80., 12., MUTE, &t);
         }
         if i == 2 {
             for k in [5, 6] {
@@ -930,8 +1030,67 @@ impl App {
             self.graph(c, i, [278., 288., 620., 204.], span, ceiling, true);
         }
         let current = s.reading(i);
-        if n == 0 || current.value.is_none() {
-            let hint = if current.value.is_none() {
+        if n > 0 {
+            let age = end.tick.duration_since(earliest).as_secs_f64().ceil() as u64;
+            let duration = if age >= 60 {
+                format!("{} 分 {} 秒", age / 60, age % 60)
+            } else {
+                format!("{} 秒", age)
+            };
+            let note = if self.hover == PLOT
+                && reviewing.is_none()
+                && self.point_at(self.mouse, span).is_none()
+            {
+                "此处没有有效读数，移到曲线有记录的位置查看".to_owned()
+            } else if reviewing.is_some() {
+                if current.value.is_none() {
+                    "此刻该项无读数  ·  拖动游标查看其他时刻".to_owned()
+                } else if self.paused {
+                    "左侧同步显示所选时刻  ·  采样已暂停".to_owned()
+                } else {
+                    "左侧同步显示所选时刻  ·  后台仍在采样".to_owned()
+                }
+            } else if current.value.is_none() {
+                current.status.reason().to_owned()
+            } else if n == 1 {
+                "已收到首条读数，等待下一次采样".to_owned()
+            } else {
+                if span < 60. && self.range == 0 {
+                    format!("已记录 {duration}    ·    点击或拖动曲线回看")
+                } else {
+                    format!("记录跨度 {duration}    ·    点击或拖动曲线回看")
+                }
+            };
+            c.label(276., 547., 480., 13., MUTE, &note);
+            c.rect(
+                765.,
+                531.,
+                194.,
+                32.,
+                9.,
+                tint(0xe7f2ef, 0xd0e7e2, self.heat(PEAK)),
+            );
+            c.center(
+                765.,
+                547.,
+                194.,
+                13.5,
+                BLUE,
+                &format!(
+                    "定位{}峰值   {}   ›",
+                    if i == 2 { "总" } else { "" },
+                    compact(i, peak)
+                ),
+            );
+        }
+        if n == 0 {
+            let hint = if current.status == Status::Loading {
+                if self.paused {
+                    "已暂停，继续采样后可查看曲线"
+                } else {
+                    "正在获取首组读数，收到后将自动绘制曲线"
+                }
+            } else if current.value.is_none() {
                 current.status.reason()
             } else if self.data.len() < 3 {
                 "正在采集，请稍候…"
@@ -1026,15 +1185,32 @@ impl App {
         let s = self.current_sample();
         c.rect(0., 0., w, h, 0., 0xeff4f5);
         c.logo(16., 12., 32.);
-        c.text(55., 28., 112., 17., true, INK, "StillMeter", 0);
-        if w > 405. {
+        c.text(
+            55.,
+            28.,
+            132.,
+            17.,
+            true,
+            INK,
+            if self.paused && w <= 405. {
+                "已暂停"
+            } else {
+                "StillMeter"
+            },
+            0,
+        );
+        if w > 405. || self.paused {
             let (label, col) = if self.paused {
                 ("已暂停", 0xc37a2b)
             } else {
                 ("监控中", BLUE)
             };
             c.dot(172., 28., 3.6, col);
-            c.label(182., 28., 78., 13., MUTE, label);
+            if w > 405. {
+                c.label(182., 28., 78., 13., MUTE, label);
+            } else {
+                c.rect(12., h - 5., w - 24., 3., 1.5, col);
+            }
         }
         c.rect(
             w - 121.,
@@ -1095,11 +1271,11 @@ impl App {
                 }
             } else {
                 c.dot(x + 14., y + 17., 3.4, color);
-                c.label(x + 24., y + 17., width - 30., 13., MUTE, NAMES[i]);
+                c.label(x + 24., y + 17., width - 30., 14., INK, NAMES[i]);
                 let size = if matches!(i, 2 | 3) && width < 137. {
-                    12.
+                    13.
                 } else if width < 134. {
-                    17.
+                    19.
                 } else {
                     21.
                 };

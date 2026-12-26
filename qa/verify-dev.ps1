@@ -1,4 +1,4 @@
-param([string]$Version='3.0.3')
+param([string]$Version='3.1.0')
 $ErrorActionPreference='Stop'
 $dist=Join-Path $PWD "dist\$Version"
 $stage=Join-Path $PWD ("build\verify-"+[guid]::NewGuid().ToString('N'))

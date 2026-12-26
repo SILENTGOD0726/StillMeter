@@ -160,6 +160,9 @@ impl Drag {
                 return false;
             }
             a.extent = (size.0 as f32 / a.scale, size.1 as f32 / a.scale);
+            if a.drawer() {
+                a.pin = None;
+            }
             true
         });
         if !changed {

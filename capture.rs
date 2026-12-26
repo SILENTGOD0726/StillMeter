@@ -1,12 +1,17 @@
 //! Save the app's current render using the same draw path as WM_PAINT.
 use super::*;
 use windows_sys::{core::GUID, Win32::Graphics::GdiPlus::*};
-pub fn save(a: &App) -> std::io::Result<()> {
-    let dir = std::path::PathBuf::from(
-        std::env::var_os("LOCALAPPDATA").ok_or(std::io::ErrorKind::NotFound)?,
+pub fn directory() -> std::io::Result<std::path::PathBuf> {
+    Result::Ok(
+        std::path::PathBuf::from(
+            std::env::var_os("LOCALAPPDATA").ok_or(std::io::ErrorKind::NotFound)?,
+        )
+        .join("StillMeter")
+        .join("Screenshots"),
     )
-    .join("StillMeter")
-    .join("Screenshots");
+}
+pub fn save(a: &App) -> std::io::Result<()> {
+    let dir = directory()?;
     std::fs::create_dir_all(&dir)?;
     let ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

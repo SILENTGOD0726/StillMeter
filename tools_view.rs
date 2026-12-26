@@ -649,7 +649,7 @@ impl App {
         let zone = native
             .hottest_zone
             .map(|v| format!("    ·    系统热区最高 {v:.1} °C（非核心温度）"))
-            .unwrap_or_default();
+            .unwrap_or_else(|| "    ·    系统未提供核心温度".into());
         c.label(
             273.,
             151.,
@@ -760,9 +760,9 @@ impl App {
             273.,
             555.,
             684.,
-            11.5,
+            12.5,
             MUTE,
-            "横条为负载。MHz 为 Windows 报告值，可能固定在标称频率。右上角为相对性能。",
+            "横条为负载。Windows 报告的 MHz 可能是标称频率，核心温度需在「传感器」接入硬件读数。",
         );
     }
     fn draw_channels(&self, c: &Canvas) {
@@ -793,6 +793,16 @@ impl App {
                 },
                 false,
                 self.hover == CPU_VIEW,
+                true,
+            );
+        }
+        if s.channels.is_err() {
+            pill(
+                c,
+                [601., 101., 199., 36.],
+                "为什么没有核心温度？",
+                false,
+                self.hover == crate::view::READ_SOURCES,
                 true,
             );
         }
@@ -991,7 +1001,7 @@ impl App {
                 pill(
                     c,
                     [x + 13., y + 77., 135., 29.],
-                    "开启 NVIDIA 监控",
+                    "开启 GPU 监控",
                     false,
                     self.hover == crate::view::GPU,
                     true,

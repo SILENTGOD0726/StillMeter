@@ -346,8 +346,10 @@ pub fn next_sample(a: &App) {
         && !a.paused
         && a.route().tab == 0
         && a.range == 0
+        && a.plot_span() >= 60.
         && a.interval <= 2000
         && a.motion.start.is_none()
+        && a.pin.is_none()
         && a.hover != crate::view::PLOT
         && a.dialog.is_none()
         && a.settings.is_none()
@@ -389,6 +391,7 @@ pub fn frame_region(a: &App) -> Option<RECT> {
             || a.paused
             || a.settings.is_some()
             || a.dialog.is_some()
+            || a.pin.is_some()
             || a.hover == crate::view::PLOT
         {
             r.chart = None;
@@ -547,6 +550,7 @@ pub unsafe fn paint(dc: HDC, w: i32, h: i32, a: &mut App) {
         };
         if a.motion.start.is_some()
             || a.feedback.active()
+            || a.pin.is_some()
             || a.hover == crate::view::PLOT
             || a.paused
             || !a.animate

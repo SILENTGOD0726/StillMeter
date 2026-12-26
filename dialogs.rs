@@ -8,11 +8,19 @@ pub enum Dialog {
     Close(Row),
     Reopen(Closed, usize),
     About,
+    Sources,
     MemoryClean(u8),
     Trim(Row),
 }
 impl Dialog {
     pub fn hit(&self, x: i32, y: i32) -> usize {
+        if matches!(self, Self::Sources) {
+            return match (x, y) {
+                (698..=812, 95..=135) => 71,
+                (156..=844, 68..=572) => NONE_ID,
+                _ => 71,
+            };
+        }
         if matches!(self, Self::About) {
             return match (x, y) {
                 (300..=493, 223..=267) => 73,
@@ -36,6 +44,106 @@ impl Dialog {
         let (hover, animation, enabled, updates) =
             (app.hover, app.animation, app.animate, &app.updates);
         c.shade();
+        if matches!(self, Self::Sources) {
+            let live = app.current_sample();
+            let pin = app.review_sample();
+            let s = pin.unwrap_or(&live);
+            c.rect(156., 68., 688., 504., 20., WHITE);
+            c.text(190., 114., 390., 24., true, INK, "读数来源", 0);
+            c.rect(
+                698.,
+                95.,
+                114.,
+                40.,
+                10.,
+                if hover == 71 { 0xd6eae5 } else { 0xeaf4f1 },
+            );
+            c.center(698., 115., 114., 14., BLUE, "返回");
+            let t = s.time;
+            let mode = s.mode_label(app.paused, pin.is_some());
+            c.label(
+                190.,
+                153.,
+                620.,
+                14.,
+                MUTE,
+                &format!(
+                    "{mode}    ·    {:02}:{:02}:{:02}.{:03}    ·    间隔 {} ms",
+                    t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, s.period_ms
+                ),
+            );
+            c.rect(184., 181., 632., 36., 7., 0xf0f5f5);
+            for (x, label) in [
+                (194., "指标"),
+                (273., "读数"),
+                (419., "来源"),
+                (628., "状态"),
+            ] {
+                c.label(x, 199., 155., 13., MUTE, label);
+            }
+            for (i, name) in crate::view::NAMES.iter().enumerate() {
+                let r = s.reading(i);
+                let y = 241. + i as f32 * 46.;
+                let ok = r.value.is_some();
+                c.dot(195., y, 3.3, crate::canvas::PALETTE[i]);
+                c.label(206., y, 65., 14., INK, name);
+                c.text(
+                    273.,
+                    y,
+                    141.,
+                    15.,
+                    true,
+                    INK,
+                    &if let Some(value) = r.value {
+                        crate::view::compact(i, value)
+                    } else {
+                        format!("—  {}", r.unit)
+                    },
+                    0,
+                );
+                let source = match r.source {
+                    "GetSystemTimes" => "Windows 处理器时间",
+                    "GlobalMemoryStatusEx" => "Windows 物理内存",
+                    "PDH PhysicalDisk" => "Windows 物理磁盘",
+                    "GetIfTable2Ex" => "Windows 网络接口",
+                    "Windows GPU Engine" => "Windows GPU 引擎",
+                    _ => r.source,
+                };
+                c.label(419., y, 207., 13., MUTE, source);
+                c.label(
+                    628.,
+                    y,
+                    188.,
+                    12.5,
+                    if ok { BLUE } else { 0x915120 },
+                    if ok { "有效" } else { r.status.reason() },
+                );
+                c.rect(190., y + 23., 620., 1., 0., LINE);
+            }
+            c.label(
+                190.,
+                477.,
+                622.,
+                13.,
+                MUTE,
+                "磁盘为读写合计，网络为收发合计。短横线表示缺少读数，零表示实测为零。",
+            );
+            let detail = if s.cpu_mhz.is_finite() {
+                "CPU 硬件通道已接入，频率与温度请在「传感器」中按通道查看。"
+            } else {
+                "Windows 可提供 CPU 负载。查看核心温度和实测频率，请在「传感器」接入硬件读数。"
+            };
+            c.label(190., 507., 622., 13., INK, detail);
+            c.label(
+                190.,
+                535.,
+                622.,
+                13.,
+                MUTE,
+                "Windows GPU 引擎只提供负载。温度、功耗和显存取决于显卡驱动。",
+            );
+            return;
+        }
         if matches!(self, Self::About) {
             c.rect(258., 68., 484., 504., 21., WHITE);
             identity::mark(c, 300., 105., 1.12, BLUE);

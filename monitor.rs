@@ -222,36 +222,16 @@ impl Sample {
             Err(_) => Status::Error,
         }
     }
-    pub fn explain(&self, paused: bool) -> String {
-        let t = self.time;
-        let mut msg = format!(
-            "采样时间 {:02}:{:02}:{:02}   ·   间隔 {} ms{} \n",
-            t.wHour,
-            t.wMinute,
-            t.wSecond,
-            self.period_ms,
-            if paused {
-                "   ·   已暂停，以下为历史快照"
-            } else {
-                ""
-            }
-        );
-        let now = Instant::now();
-        for (i, name) in ["CPU 负载", "物理内存", "磁盘读写", "网络收发", "显卡负载"]
-            .iter()
-            .enumerate()
-        {
-            let r = self.reading(i);
-            let r = if paused { r } else { r.at(now) };
-            msg.push_str(&format!(
-                "\n{name}（{}） · {} · {}",
-                r.unit,
-                r.source,
-                r.status.reason()
-            ));
+    pub fn mode_label(&self, paused: bool, reviewing: bool) -> &'static str {
+        if reviewing {
+            "历史回看"
+        } else if paused {
+            "已暂停"
+        } else if self.warming {
+            "正在采样"
+        } else {
+            "实时采样"
         }
-        msg.push_str(&format!("\nCPU 负载与相对性能 · Windows PDH · {} 个逻辑处理器\n可选频率与温度 · MSI Afterburner · {}\n\n磁盘和网络显示双向合计。缺失值留空，实测零保留。\nGPU 监控可能唤醒独显。在传感器页查看可选读数。", self.native.rows.len(), self.channels.as_ref().map_or_else(|e|*e, |_|"已接收")));
-        msg
     }
 }
 pub fn push(h: &mut History, x: Sample) {
@@ -1059,7 +1039,8 @@ mod tests {
         m.reset();
         let resumed = m.sample_at(100);
         assert_eq!(resumed.reading(2).status, Status::Loading);
-        assert!(resumed.explain(true).contains("已暂停"));
+        assert_eq!(resumed.mode_label(true, false), "已暂停");
+        assert_eq!(resumed.mode_label(true, true), "历史回看");
     }
     #[test]
     fn live_expiry_preserves_paused_and_exported_snapshots() {

@@ -239,7 +239,7 @@ fn live_tools() {
         let h = CreateWindowExW(
             0,
             wc.lpszClassName,
-            w!("StillMeter 3.0.3 test"),
+            w!("StillMeter 3.1.0 test"),
             WS_POPUP,
             60,
             80,
@@ -668,6 +668,18 @@ fn v3_motion() {
             SendMessageW(h, WM_LBUTTONDOWN, 1, pos);
             SendMessageW(h, WM_LBUTTONUP, 0, pos);
         };
+        click(870, 547);
+        pump(310);
+        assert!(app(|a| a.pin.is_some()));
+        app(|a| capture_to(a, "build/v3/review.png"));
+        click(503, 604);
+        pump(330);
+        app(|a| capture_to(a, "build/v3/sources.png"));
+        click(750, 118);
+        pump(320);
+        click(660, 118);
+        pump(270);
+        assert!(app(|a| a.pin.is_none()));
         let mut deltas = vec![];
         for (page, x, y) in [
             ("memory", 100, 220),
@@ -743,6 +755,8 @@ fn v3_motion() {
             a.paused = true;
         });
         if std::env::var_os("QA_RECORD").is_some() {
+            app(|a| a.paused = false);
+            SetTimer(h, 1, 250, None);
             let start = Instant::now();
             RECORDER.with(|o| {
                 *o.borrow_mut() = Some(BufWriter::new(
@@ -755,6 +769,12 @@ fn v3_motion() {
             let point = |x: isize, y: isize| x | (y << 16);
             for (x, y, delay) in [
                 (100, 139, 630),
+                (870, 547, 1200),
+                (100, 220, 840),
+                (100, 300, 820),
+                (500, 604, 1600),
+                (750, 118, 500),
+                (660, 118, 750),
                 (100, 465, 670),
                 (100, 220, 650),
                 (595, 35, 640),
@@ -773,7 +793,18 @@ fn v3_motion() {
                 SendMessageW(h, WM_LBUTTONDOWN, 1, point(x, y));
                 SendMessageW(h, WM_LBUTTONUP, 0, point(x, y));
                 pump(delay);
+                if x == 870 {
+                    app(|a| {
+                        assert!(a.pin.is_some() && !a.paused);
+                        assert!(a.data.back().unwrap().tick > a.pin.unwrap().end);
+                        capture_to(a, "build/v3/live-review.png")
+                    });
+                }
+                if x == 500 {
+                    app(|a| capture_to(a, "build/v3/live-sources.png"));
+                }
             }
+            KillTimer(h, 1);
             SendMessageW(h, WM_KEYDOWN, VK_ESCAPE as usize, 0);
             pump(430);
             for (x, y, delay) in [
@@ -984,6 +1015,48 @@ fn direct_controls_window() {
                 "unexpected command for key {k}"
             );
         }
+        // Use samples with known timestamps so this exercises real capture, not
+        // only the math helper. The drag may continue outside the plot rect.
+        app(|a| {
+            let mut row = a.data.pop_front().unwrap();
+            let start = row.tick;
+            row.total = 100.;
+            for i in 0..=60 {
+                row.tick = start + Duration::from_secs(i);
+                row.used = i as f64;
+                row.gap = false;
+                a.data.push_back(row.clone());
+            }
+        });
+        click(100, 220);
+        SendMessageW(hwnd, WM_LBUTTONDOWN, 1, 588 | (360 << 16));
+        assert!(app(
+            |a| a.scrubbing && a.review_sample().unwrap().used == 30.
+        ));
+        SendMessageW(hwnd, WM_MOUSEMOVE, 1, 743 | (380 << 16));
+        assert_eq!(app(|a| a.review_sample().unwrap().used), 45.);
+        SendMessageW(hwnd, WM_LBUTTONUP, 0, 743 | (380 << 16));
+        assert!(!app(|a| a.scrubbing));
+        assert_ne!(GetCapture(), hwnd);
+        click(860, 547);
+        assert_eq!(app(|a| a.review_sample().unwrap().used), 60.);
+        assert!(app(|a| a.pin.is_some() && a.paused));
+        click(500, 604);
+        assert!(app(|a| matches!(a.dialog, Some(Dialog::Sources))));
+        click(754, 115);
+        assert!(app(|a| a.pin.is_some() && a.dialog.is_none()));
+        click(100, 139);
+        assert!(app(|a| a.selected == 0 && a.pin.is_some()));
+        click(650, 115);
+        assert!(app(|a| a.pin.is_none() && a.paused));
+        click(595, 35);
+        click(420, 195);
+        assert!(app(|a| a.cpu_detail));
+        click(690, 119);
+        assert!(app(|a| matches!(a.dialog, Some(Dialog::Sources))));
+        click(750, 118);
+        click(303, 35);
+        assert!(app(|a| a.dialog.is_none() && !a.cpu_detail));
         click(850, 35);
         assert!(app(|a| a.mini));
         key(VK_ESCAPE);
@@ -1001,4 +1074,17 @@ fn direct_controls_window() {
         UnregisterClassW(wc.lpszClassName, wc.hInstance);
         GdiplusShutdown(token);
     }
+}
+
+#[test]
+fn chart_has_direct_review_target() {
+    let mut a = App::new();
+    a.dpi = 1.;
+    a.scale = 1.;
+    a.extent = (1000., 640.);
+    // Even while waiting for data, a click must not be routed to another page.
+    let pt = |x: isize, y: isize| x | (y << 16);
+    assert_eq!(a.target(pt(875, 547)), PEAK);
+    assert_eq!(a.target(pt(899, 522)), NONE);
+    assert_eq!(a.target(pt(857, 118)), 6);
 }

@@ -26,6 +26,7 @@ use dialogs::Dialog;
 #[cfg(test)]
 mod checks;
 mod processes;
+mod review;
 mod sampling;
 use sampling::{Settings, APPLY, CANCEL};
 mod monitor;
@@ -87,6 +88,8 @@ struct App {
     warned: bool,
     monitor: Monitor,
     data: History,
+    pin: Option<review::Pin>,
+    scrubbing: bool,
     scale: f32,
     mini: bool,
     paused: bool,
@@ -168,6 +171,8 @@ impl App {
                 warned: false,
                 monitor,
                 data,
+                pin: None,
+                scrubbing: false,
                 scale: GetDpiForSystem() as f32 / 96.,
                 mini: false,
                 paused: false,
@@ -300,11 +305,12 @@ impl App {
                 if self.cpu_detail {
                     return if self.cpu_scroll.hit(x, y) {
                         BAR
-                    } else if (601..=800).contains(&x)
-                        && (101..=137).contains(&y)
-                        && self.current_sample().channels.is_ok()
-                    {
-                        CPU_VIEW
+                    } else if (601..=800).contains(&x) && (101..=137).contains(&y) {
+                        if self.current_sample().channels.is_ok() {
+                            CPU_VIEW
+                        } else {
+                            READ_SOURCES
+                        }
                     } else if (813..=956).contains(&x) && (94..=136).contains(&y) {
                         CPU_DETAIL
                     } else {
@@ -332,7 +338,14 @@ impl App {
                     NONE
                 };
             }
-            if self.selected == 0 && (628..=789).contains(&x) && (181..=259).contains(&y) {
+            if self.pin.is_some() && (596..=725).contains(&x) && (97..=141).contains(&y) {
+                return LIVE;
+            }
+            if self.pin.is_none()
+                && self.selected == 0
+                && (628..=789).contains(&x)
+                && (181..=259).contains(&y)
+            {
                 return CPU_DETAIL;
             }
             if self.selected == 4 {
@@ -347,6 +360,13 @@ impl App {
                     return GPU;
                 }
             }
+        }
+        if !self.mini
+            && self.status_hint.is_some()
+            && (350..=449).contains(&x)
+            && (581..=626).contains(&y)
+        {
+            return OPEN_SHOTS;
         }
         hit(self.mini, x, y)
     }
@@ -389,7 +409,9 @@ impl App {
     }
     fn overlay_bounds(&self) -> Option<[i32; 4]> {
         if let Some(ref d) = self.dialog {
-            Some(if matches!(d, Dialog::About) {
+            Some(if matches!(d, Dialog::Sources) {
+                [154, 66, 692, 508]
+            } else if matches!(d, Dialog::About) {
                 [256, 66, 488, 508]
             } else {
                 [279, 208, 442, 232]
@@ -1048,6 +1070,13 @@ unsafe fn program_action(hwnd: HWND, id: usize) {
 }
 
 unsafe fn action(hwnd: HWND, id: usize) {
+    if matches!(
+        id,
+        SIZE | DOCK | 30
+            ..=32 | SENSOR_TAB | MEMORY_TAB | CPU_DETAIL | GPU | TRAY_HIDE | EXPAND | LIVE
+    ) {
+        app(|a| a.pin = None);
+    }
     if app(|a| a.drawer())
         && (id == EXPAND || matches!(id,0..=4|30..=34|SENSOR_TAB|MEMORY_TAB|CPU_DETAIL|RATE))
     {
@@ -1084,22 +1113,39 @@ unsafe fn action(hwnd: HWND, id: usize) {
         .then(|| a.route())
     });
     match id {
-        READ_SOURCES => {
-            let msg = app(|a| a.current_sample().explain(a.paused));
-            MessageBoxW(
-                hwnd,
-                wide(&msg).as_ptr(),
-                w!("StillMeter · 数据来源与状态"),
-                MB_OK | MB_ICONINFORMATION,
-            );
-            return;
+        READ_SOURCES => app(|a| a.dialog = Some(Dialog::Sources)),
+        OPEN_SHOTS => {
+            use std::os::windows::ffi::OsStrExt;
+            if let Ok(dir) = capture::directory() {
+                let path: Vec<_> = dir.as_os_str().encode_wide().chain([0]).collect();
+                if windows_sys::Win32::UI::Shell::ShellExecuteW(
+                    hwnd,
+                    w!("open"),
+                    path.as_ptr(),
+                    null(),
+                    null(),
+                    SW_SHOWNORMAL,
+                ) as isize
+                    <= 32
+                {
+                    notify(
+                        hwnd,
+                        "无法打开截图目录。截图保存在 %LOCALAPPDATA%\\StillMeter\\Screenshots。",
+                        true,
+                    );
+                }
+            }
         }
         SCREENSHOT => {
-            if let Err(e) = app(|a| capture::save(a)) {
+            if let Err(e) = app(|a| {
+                // Keep transient navigation prompts out of repeated screenshots.
+                a.status_hint = None;
+                capture::save(a)
+            }) {
                 notify(hwnd, &format!("截图保存失败。{e}"), true);
             } else if !app(|a| a.mini || a.docked || a.drawer()) {
-                app(|a| a.status_hint = Some("截图已保存"));
-                SetTimer(hwnd, 20, 1600, None);
+                app(|a| a.status_hint = Some("打开截图目录 ›"));
+                SetTimer(hwnd, 20, 6500, None);
             }
             InvalidateRect(hwnd, null(), 0);
             return;
@@ -1113,7 +1159,12 @@ unsafe fn action(hwnd: HWND, id: usize) {
                 a.selected = id;
             });
         }
-        5..=7 => app(|a| a.range = id - 5),
+        5..=7 => app(|a| {
+            a.range = id - 5;
+            a.validate_pin();
+        }),
+        PEAK => app(|a| a.peak()),
+        LIVE => {}
         SIZE => {
             let mut r = zeroed();
             GetWindowRect(hwnd, &mut r);
@@ -1537,6 +1588,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                             > a.interval as u128 * 3 + 1000;
                     a.gap = false;
                     push(&mut a.data, sample);
+                    a.validate_pin();
                     if a.cpu_detail {
                         a.layout_channels();
                     }
@@ -1653,6 +1705,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
         }
         WM_LBUTTONUP | WM_CAPTURECHANGED | WM_CANCELMODE => {
             let active = app(|a| {
+                let scrub = std::mem::take(&mut a.scrubbing);
                 let resizing = a.sizing.take().is_some();
                 if resizing {
                     a.persist();
@@ -1660,9 +1713,9 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 if let Some(s) = a.list() {
                     let drag = s.dragging();
                     s.end();
-                    drag || resizing
+                    drag || resizing || scrub
                 } else {
-                    resizing
+                    resizing || scrub
                 }
             });
             if active && msg != WM_CAPTURECHANGED && GetCapture() == hwnd {
@@ -1706,7 +1759,15 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 InvalidateRect(hwnd, null(), 0);
             } else if id == NONE && drag {
                 SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
-            } else if id != PLOT && id != NONE {
+            } else if id == PLOT {
+                app(|a| {
+                    a.mouse = lp as i16 as f32 / a.axes().0;
+                    a.scrubbing = true;
+                    a.inspect(a.mouse);
+                });
+                SetCapture(hwnd);
+                InvalidateRect(hwnd, null(), 0);
+            } else if id != NONE {
                 app(|a| {
                     if a.animate {
                         a.feedback.press(id, Instant::now());
@@ -1720,6 +1781,17 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             // Use the button state from this message, not a later global cursor poll.
             const MK_LBUTTON: WPARAM = 0x0001;
             let dragging = wp & MK_LBUTTON != 0 && GetCapture() == hwnd;
+            if dragging && app(|a| a.scrubbing) {
+                if app(|a| {
+                    a.mouse = lp as i16 as f32 / a.axes().0;
+                    let old = a.pin.map(|p| p.at);
+                    a.inspect(a.mouse.clamp(review::LEFT, review::LEFT + review::WIDTH))
+                        && a.pin.map(|p| p.at) != old
+                }) {
+                    InvalidateRect(hwnd, null(), 0);
+                }
+                return 0;
+            }
             if let Some(drag) = app(|a| a.sizing) {
                 if dragging {
                     drag.update(hwnd, lp);
@@ -1822,6 +1894,8 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                         SIZE
                     } else if a.drawer() {
                         EXPAND
+                    } else if a.pin.is_some() {
+                        LIVE
                     } else if a.cpu_detail {
                         CPU_DETAIL
                     } else if a.panel.is_some() || a.device || a.tools_page != 0 {

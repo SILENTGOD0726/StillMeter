@@ -152,7 +152,7 @@ impl Checker {
 
 #[cfg(test)]
 pub fn example() -> Release {
-    installer(&tests::fixture("3.1.0")).unwrap()
+    installer(&tests::fixture("3.1.1")).unwrap()
 }
 
 #[cfg(test)]
