@@ -9,3 +9,18 @@ SHA256SUMS.txt
 
 /.taste-skill/
 /dist/
+
+# Local diagnostics, preferences and signing material
+.env
+.env.*
+!.env.example
+*.dmp
+*.pfx
+*.p12
+*.pem
+*.key
+*.user
+*.local
+/portrait.png
+/settings.ini
+__pycache__/

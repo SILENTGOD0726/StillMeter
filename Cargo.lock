@@ -76,7 +76,7 @@ dependencies = [
 
 [[package]]
 name = "stillmeter"
-version = "3.0.1"
+version = "3.0.3"
 dependencies = [
  "serde_json",
  "windows-sys",

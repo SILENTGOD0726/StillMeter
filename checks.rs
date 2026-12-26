@@ -9,7 +9,7 @@ unsafe fn capture_to(a: &App, path: &str) {
     let bmp = CreateCompatibleBitmap(dc, w, h);
     let old = SelectObject(mem, bmp);
     {
-        let c = canvas::Canvas::new(mem, a.scale);
+        let c = canvas::Canvas::layout(mem, a);
         a.draw(&c);
     }
     SelectObject(mem, old);
@@ -165,7 +165,7 @@ fn native_scroll() {
             app(|a| a.list().unwrap().pos)
         };
         let point = |x: isize, y: isize| x | (y << 16);
-        send(WM_KEYDOWN, 0x50, 0);
+        send(WM_LBUTTONDOWN, 1, point(400, 35));
         sleep(Duration::from_millis(1150));
         send(WM_TIMER, 3, 0);
         send(WM_TIMER, 1, 0);
@@ -198,7 +198,7 @@ fn native_scroll() {
         send(WM_KEYDOWN, VK_DOWN as usize, 0);
         assert!((settle() - drag).abs() < 0.1);
         println!("Wheel 0 -> {first}, fractional -> {fine}, PageDown -> {page}, drag -> {drag}");
-        send(WM_KEYDOWN, 0x50, 0);
+        send(WM_LBUTTONDOWN, 1, point(303, 35));
         send(WM_LBUTTONDOWN, 1, point(114, 542));
         send(WM_LBUTTONDOWN, 1, point(452, 346));
         app(|a| capture(a, "settings-click"));
@@ -239,7 +239,7 @@ fn live_tools() {
         let h = CreateWindowExW(
             0,
             wc.lpszClassName,
-            w!("StillMeter 3.0.1 test"),
+            w!("StillMeter 3.0.3 test"),
             WS_POPUP,
             60,
             80,
@@ -254,7 +254,14 @@ fn live_tools() {
         let send = |message, wp, lp| {
             SendMessageW(h, message, wp, lp);
         };
-        let click = |x: isize, y: isize| send(WM_LBUTTONDOWN, 1, x | (y << 16));
+        // Docking may select a monitor with a different DPI. Resolve the logical
+        // click against the active window geometry for every interaction.
+        let click = |x: isize, y: isize| {
+            let (sx, sy) = app(|a| a.axes());
+            let pos = (x as f32 * sx).round() as isize | (((y as f32 * sy).round() as isize) << 16);
+            send(WM_LBUTTONDOWN, 1, pos);
+            send(WM_LBUTTONUP, 0, pos);
+        };
         let capture = |name: &str| app(|a| capture_to(a, &format!("build/qa122/{name}.png")));
         app(|a| {
             a.restore();
@@ -268,7 +275,7 @@ fn live_tools() {
         capture("welcome-dev");
         send(WM_KEYDOWN, VK_RETURN as usize, 0);
         assert!(app(|a| a.welcome.is_none()));
-        send(WM_KEYDOWN, 0x54, 0); // T
+        click(596, 35);
         assert_eq!(app(|a| a.tools_page), SENSOR_TAB);
         assert!(!app(|a| a.monitor.channels_enabled()));
         capture("default-sources");
@@ -320,7 +327,7 @@ fn live_tools() {
             csv(&a.data, File::create("build/qa122/live.csv").unwrap()).unwrap();
         });
         capture("sensors");
-        send(WM_KEYDOWN, 0x43, 0);
+        click(420, 195);
         assert!(app(|a| a.cpu_detail && !a.hardware_detail));
         if app(|a| a.current_sample().channels.is_ok()) {
             click(655, 118);
@@ -330,11 +337,11 @@ fn live_tools() {
             assert!(app(|a| !a.hardware_detail));
         }
         send(WM_KEYDOWN, VK_ESCAPE as usize, 0);
-        send(WM_KEYDOWN, VK_SPACE as usize, 0);
+        click(760, 604);
         let len = app(|a| a.data.len());
         send(WM_TIMER, 1, 0);
         assert!(app(|a| a.paused && a.data.len() == len));
-        send(WM_KEYDOWN, VK_SPACE as usize, 0);
+        click(760, 604);
         send(WM_TIMER, 1, 0);
         assert!(app(|a| !a.paused
             && a.data.back().unwrap().gap
@@ -361,13 +368,10 @@ fn live_tools() {
             app(|a| a.size().0)
         );
         capture("dock");
-        let (scale, bottom) = app(|a| (a.scale, a.dock_config.height()));
-        click(
-            (120. * scale) as isize,
-            ((bottom - 45) as f32 * scale) as isize,
-        );
+        let bottom = app(|a| a.dock_config.height());
+        click(120, (bottom - 45) as isize);
         assert!(app(|a| !a.docked && a.tools_page == MEMORY_TAB));
-        send(WM_KEYDOWN, 0x4c, 0); // L
+        click(691, 35);
         assert_eq!(app(|a| a.tools_page), MEMORY_TAB);
         click(604, 326);
         click(919, 326);
@@ -416,6 +420,28 @@ fn live_tools() {
         click(876, 473);
         assert_eq!(app(|a| a.panel.as_ref().unwrap().sort), 1);
         let pid = fixture.id();
+        // This test drives the window without a normal message loop. Wait for
+        // the background snapshot before selecting the disposable child.
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while !app(|a| a.panel.as_ref().unwrap().find_pid(pid).is_some()) {
+            assert!(
+                Instant::now() < deadline,
+                "fixture missing from background snapshot"
+            );
+            let mut msg: MSG = zeroed();
+            if PeekMessageW(
+                &mut msg,
+                h,
+                workers::PROCESSES,
+                workers::PROCESSES,
+                PM_REMOVE,
+            ) != 0
+            {
+                DispatchMessageW(&msg);
+            } else {
+                sleep(Duration::from_millis(10));
+            }
+        }
         let row_index = app(|a| {
             let p = a.panel.as_mut().unwrap();
             let i = (0..p.count())
@@ -503,9 +529,9 @@ fn live_tools() {
         assert_ne!(IsWindowVisible(h), 0);
         ShowWindow(h, SW_HIDE);
         println!("Tray add, modify, restore and removal passed");
-        send(WM_KEYDOWN, 0x33, 0); // 3, disk
+        click(99, 300);
         capture("disk");
-        send(WM_KEYDOWN, 0x31, 0); // 1, CPU
+        click(99, 140);
         capture("cpu");
         DestroyWindow(h);
         UnregisterClassW(wc.lpszClassName, instance);
@@ -636,22 +662,36 @@ fn v3_motion() {
         InvalidateRect(h, null(), 0);
         pump(80);
         app(|a| a.paused = true);
+        let click = |x: isize, y: isize| {
+            let pos = x | (y << 16);
+            SendMessageW(h, WM_MOUSEMOVE, 0, pos);
+            SendMessageW(h, WM_LBUTTONDOWN, 1, pos);
+            SendMessageW(h, WM_LBUTTONUP, 0, pos);
+        };
         let mut deltas = vec![];
-        for key in [0x32, 0x35, 0x31, 0x54, 0x43, 0x1b, 0x31] {
+        for (page, x, y) in [
+            ("memory", 100, 220),
+            ("gpu", 100, 465),
+            ("cpu", 100, 139),
+            ("sensors", 595, 35),
+            ("cores", 420, 195),
+            ("back", 880, 118),
+            ("monitor", 303, 35),
+        ] {
             TIMINGS.with(|v| v.borrow_mut().clear());
-            SendMessageW(h, WM_KEYDOWN, key, 0);
+            click(x, y);
             pump(340);
             let frames = TIMINGS.with(|v| v.borrow().clone());
-            println!("key {key} frames {}", frames.len());
+            println!("{page} frames {}", frames.len());
             assert!(frames.len() >= 3, "missing transition");
-            if key == 0x43 {
+            if page == "cores" {
                 assert!(app(|a| !a.current_sample().native.rows.is_empty()));
             }
-            if key == 0x43 || key == 0x54 {
+            if page == "cores" || page == "sensors" {
                 app(|a| {
                     capture_to(
                         a,
-                        if key == 0x43 {
+                        if page == "cores" {
                             "build/v3/cpu-detail.png"
                         } else {
                             "build/v3/sensors.png"
@@ -691,7 +731,7 @@ fn v3_motion() {
             a.sync_animation();
             assert!(!a.animate);
         });
-        SendMessageW(h, WM_KEYDOWN, 0x32, 0);
+        click(100, 220);
         pump(80);
         assert!(app(|a| a.motion.offset == [0.; 3] && a.motion.opacity == 0));
         app(|a| {
@@ -712,19 +752,15 @@ fn v3_motion() {
             TIMINGS.with(|v| v.borrow_mut().clear());
             InvalidateRect(h, null(), 0);
             pump(430);
-            for (key, delay) in [
-                (0x31, 630),
-                (0x35, 670),
-                (0x32, 650),
-                (0x54, 640),
-                (0x43, 840),
-                (0x31, 760),
-            ] {
-                SendMessageW(h, WM_KEYDOWN, key, 0);
-                pump(delay);
-            }
             let point = |x: isize, y: isize| x | (y << 16);
             for (x, y, delay) in [
+                (100, 139, 630),
+                (100, 465, 670),
+                (100, 220, 650),
+                (595, 35, 640),
+                (420, 195, 840),
+                (880, 118, 550),
+                (100, 139, 760),
                 (843, 119, 570),
                 (927, 119, 600),
                 (768, 119, 640),
@@ -740,8 +776,13 @@ fn v3_motion() {
             }
             SendMessageW(h, WM_KEYDOWN, VK_ESCAPE as usize, 0);
             pump(430);
-            for (key, delay) in [(0x31, 140), (0x35, 140), (0x32, 160), (0x31, 510)] {
-                SendMessageW(h, WM_KEYDOWN, key, 0);
+            for (x, y, delay) in [
+                (100, 139, 140),
+                (100, 465, 140),
+                (100, 220, 160),
+                (100, 139, 510),
+            ] {
+                click(x, y);
                 pump(delay);
             }
             RECORDER.with(|o| *o.borrow_mut() = None);
@@ -786,6 +827,178 @@ fn update_panel() {
         }
         capture_to(&a, "build/v3/about-new.png");
         drop(a);
+        GdiplusShutdown(token);
+    }
+}
+
+#[test]
+fn responsive_hit_targets_and_work_area() {
+    let mut a = App::new();
+    a.extent = (1500., 800.);
+    a.dpi = 1.5;
+    a.fit_work(2560, 1440);
+    assert_eq!(a.size(), (2250, 1200));
+    let (sx, sy) = a.axes();
+    let point = |x: f32, y: f32| ((x * sx) as isize) | (((y * sy) as isize) << 16);
+    assert_eq!(a.target(point(100., 602.)), 33);
+    assert_eq!(a.target(point(963., 30.)), CLOSE);
+    assert_eq!(a.target(point(780., 35.)), DOCK);
+    assert_eq!(a.target(point(850., 35.)), SIZE);
+    assert_eq!(a.target(point(665., 604.)), TRAY_HIDE);
+    assert_eq!(a.target(point(502., 604.)), READ_SOURCES);
+    assert_eq!(a.target(point(585., 604.)), SCREENSHOT);
+    assert_eq!(a.target(point(760., 604.)), PAUSE);
+    assert_eq!(a.target(point(880., 604.)), SAVE);
+    a.dialog = Some(Dialog::About);
+    assert_eq!(a.target(point(372., 245.)), 73);
+    a.fit_work(1024, 640);
+    let (w, h) = a.size();
+    assert!(w <= 1024 && h <= 640);
+    assert!(!a.drawer());
+}
+
+// A synthetic pointer move may arrive between the last drag and the button-up
+// event. It must not commit the desktop cursor's unrelated position.
+#[test]
+fn drawer_rejects_unpressed_motion() {
+    unsafe {
+        let module = GetModuleHandleW(null());
+        let mut wc: WNDCLASSW = zeroed();
+        wc.hInstance = module;
+        wc.lpszClassName = w!("StillMeterDrawerEventTest");
+        wc.lpfnWndProc = Some(window);
+        assert_ne!(RegisterClassW(&wc), 0);
+        app(|a| {
+            a.ephemeral = true;
+            a.dpi = 1.5;
+            a.scale = 1.5;
+            a.animate = false;
+        });
+        let h = CreateWindowExW(
+            0,
+            wc.lpszClassName,
+            w!("Drawer test"),
+            WS_POPUP,
+            155,
+            130,
+            1500,
+            960,
+            null_mut(),
+            null_mut(),
+            module,
+            null(),
+        );
+        assert!(!h.is_null());
+        let send = |msg, flags, x: i32, y: i32| {
+            let point = ((x as u16 as usize) | ((y as u16 as usize) << 16)) as isize;
+            SendMessageW(h, msg, flags, point);
+        };
+        let size = || {
+            let mut r = zeroed();
+            assert_ne!(GetWindowRect(h, &mut r), 0);
+            (r.right - r.left, r.bottom - r.top)
+        };
+        send(WM_LBUTTONDOWN, 1, 1497, 957);
+        send(WM_MOUSEMOVE, 1, -3, -3);
+        assert_eq!(size(), (477, 198));
+        send(WM_MOUSEMOVE, 0, 696, 623);
+        assert_eq!(size(), (477, 198));
+        send(WM_MOUSEMOVE, 2, 790, 700);
+        assert_eq!(size(), (477, 198));
+        send(WM_MOUSEMOVE, 5, 897, 397);
+        assert_eq!(size(), (900, 400));
+        send(WM_LBUTTONUP, 0, 897, 397);
+        send(WM_MOUSEMOVE, 1, 996, 600);
+        assert_eq!(size(), (900, 400));
+        assert!(app(|a| a.sizing.is_none()));
+        send(WM_LBUTTONDOWN, 1, 897, 397);
+        send(WM_CANCELMODE, 0, 0, 0);
+        assert!(app(|a| a.sizing.is_none()));
+        assert_ne!(GetCapture(), h);
+        DestroyWindow(h);
+        UnregisterClassW(wc.lpszClassName, module);
+    }
+}
+
+#[test]
+#[ignore = "verify visible controls and absence of command keys via Win32"]
+fn direct_controls_window() {
+    unsafe {
+        std::fs::create_dir_all("build/qa303").unwrap();
+        let mut token = 0;
+        let mut input: GdiplusStartupInput = zeroed();
+        input.GdiplusVersion = 1;
+        assert_eq!(GdiplusStartup(&mut token, &input, null_mut()), 0);
+        let mut wc: WNDCLASSW = zeroed();
+        wc.hInstance = GetModuleHandleW(null());
+        wc.lpszClassName = w!("StillMeterControlsTest");
+        wc.lpfnWndProc = Some(window);
+        assert_ne!(RegisterClassW(&wc), 0);
+        app(|a| {
+            a.ephemeral = true;
+            a.scale = 1.;
+            a.dpi = 1.;
+            a.apply_prefs(preferences::Prefs::parse("animation=false"));
+            a.paused = true;
+        });
+        let hwnd = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            wc.lpszClassName,
+            w!("StillMeter controls test"),
+            WS_POPUP,
+            -4000,
+            -4000,
+            W,
+            H,
+            null_mut(),
+            null_mut(),
+            wc.hInstance,
+            null(),
+        );
+        assert!(!hwnd.is_null());
+        let click = |x: isize, y: isize| {
+            SendMessageW(hwnd, WM_LBUTTONDOWN, 1, x | (y << 16));
+            SendMessageW(hwnd, WM_LBUTTONUP, 0, x | (y << 16));
+        };
+        let key = |k: u16| {
+            SendMessageW(hwnd, WM_KEYDOWN, k as usize, 0);
+        };
+        app(|a| capture_to(a, "build/qa303/home.png"));
+        for k in (0x41..=0x5a)
+            .chain(0x30..=0x39)
+            .chain(VK_F1..=VK_F12)
+            .chain([VK_SPACE])
+        {
+            key(k);
+            SendMessageW(hwnd, WM_KEYDOWN, k as usize, 1 << 30);
+            assert!(
+                app(|a| a.paused
+                    && !a.mini
+                    && !a.docked
+                    && a.tools_page == 0
+                    && a.panel.is_none()
+                    && !a.device
+                    && a.dialog.is_none()
+                    && a.selected == 0
+                    && !a.animate),
+                "unexpected command for key {k}"
+            );
+        }
+        click(850, 35);
+        assert!(app(|a| a.mini));
+        key(VK_ESCAPE);
+        assert!(!app(|a| a.mini));
+        app(|a| {
+            a.scale = 1.;
+            a.dpi = 1.;
+            a.extent = (1000., 640.);
+        });
+        click(780, 35);
+        assert!(app(|a| a.docked));
+        key(VK_ESCAPE);
+        assert!(!app(|a| a.docked));
+        DestroyWindow(hwnd);
+        UnregisterClassW(wc.lpszClassName, wc.hInstance);
         GdiplusShutdown(token);
     }
 }

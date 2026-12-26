@@ -1,5 +1,22 @@
-param([string]$MakeNSIS="makensis.exe", [switch]$PrepareRelease)
+param([string]$MakeNSIS="makensis.exe", [switch]$PrepareRelease,
+    [string]$SigningThumbprint, [switch]$RequireSignature,
+    [string]$SignTool="signtool.exe", [string]$TimestampUrl="https://timestamp.digicert.com")
 $ErrorActionPreference="Stop"
+if($RequireSignature -and !$SigningThumbprint){throw "A trusted code signing certificate is required for this build."}
+if($SigningThumbprint) {
+    if($SigningThumbprint -notmatch '^[a-fA-F0-9]{40}$' -or $TimestampUrl -notmatch '^https://'){throw "Invalid signing configuration"}
+    $null=Get-Command $SignTool -ErrorAction Stop
+}
+function Set-StillMeterSignature([string]$File) {
+    if(!$SigningThumbprint){return}
+    & $SignTool sign /sha1 $SigningThumbprint /fd SHA256 /tr $TimestampUrl /td SHA256 $File
+    if($LASTEXITCODE){throw "Signing failed"}
+    & $SignTool verify /pa /all /tw $File
+    if($LASTEXITCODE){throw "Signature verification failed"}
+    $sig=Get-AuthenticodeSignature -LiteralPath $File
+    if($sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate -or $sig.SignerCertificate.Thumbprint -ne $SigningThumbprint){throw "Invalid publisher or timestamp"}
+}
+$originalFlags=$env:CARGO_ENCODED_RUSTFLAGS
 Push-Location $PSScriptRoot
 try {
     $null=Get-Command $MakeNSIS -ErrorAction Stop
@@ -10,14 +27,19 @@ try {
     $exe=Join-Path $out "StillMeter.exe"
     $setup=Join-Path $out "StillMeter-$version-Setup.exe"
     $sha=Join-Path $out "SHA256SUMS.txt"
+    . "$PSScriptRoot/qa/private-build.ps1"
     cargo test --locked
     if($LASTEXITCODE){throw "cargo test failed"}
     cargo build --locked --release
     if($LASTEXITCODE){throw "release build failed"}
     $target=if($env:CARGO_TARGET_DIR){$env:CARGO_TARGET_DIR}else{"target"}
-    Copy-Item -LiteralPath (Join-Path $target "release\StillMeter.exe") -Destination $exe -Force
+    $built=Join-Path $target "release\StillMeter.exe"
+    & "$PSScriptRoot/qa/check-build-paths.ps1" -Files $built,"LICENSE","QUICKSTART.txt","THIRD-PARTY-NOTICES.txt","SBOM.cdx.json"
+    Copy-Item -LiteralPath $built -Destination $exe -Force
+    Set-StillMeterSignature $exe
     & $MakeNSIS /INPUTCHARSET UTF8 /V2 "/DVERSION=$version" "/DOUTPUT_DIR=$out" setup.nsi
     if($LASTEXITCODE){throw "makensis failed"}
+    Set-StillMeterSignature $setup
     $zip=Join-Path $out "StillMeter-$version-Windows-x64.zip"
     Compress-Archive -LiteralPath $exe,"LICENSE","QUICKSTART.txt","THIRD-PARTY-NOTICES.txt","SBOM.cdx.json" -DestinationPath $zip -Force
     $hashes=Get-FileHash -LiteralPath $exe,$setup,$zip
@@ -33,4 +55,7 @@ try {
         [IO.File]::WriteAllText($readme,($text -replace $pattern,$link),[Text.UTF8Encoding]::new($false))
     }
     Get-Content $sha
-} finally {Pop-Location}
+} finally {
+    $env:CARGO_ENCODED_RUSTFLAGS=$originalFlags
+    Pop-Location
+}

@@ -67,7 +67,6 @@ impl Settings {
         match k {
             VK_RETURN => return APPLY,
             VK_ESCAPE => return CANCEL,
-            VK_SPACE => self.click(20),
             VK_BACK => {
                 self.custom = true;
                 self.replace = false;
@@ -83,7 +82,7 @@ impl Settings {
                     self.text.push((b'0' + (k & 15) as u8) as char);
                 }
             }
-            _ => {}
+            _ => return crate::view::NONE,
         }
         28
     }

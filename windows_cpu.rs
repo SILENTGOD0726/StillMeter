@@ -9,6 +9,7 @@ pub struct Row {
     pub id: Id,
     pub load: Option<f64>,
     pub performance: Option<f64>,
+    pub reported_mhz: Option<f64>,
 }
 #[derive(Default, Clone)]
 pub struct Frame {
@@ -47,6 +48,7 @@ pub struct Source {
     query: isize,
     load: isize,
     performance: isize,
+    frequency: isize,
     thermal: isize,
     buffer: Vec<u64>,
     primed: bool,
@@ -57,6 +59,10 @@ impl Source {
         unsafe {
             if PdhOpenQueryW(null(), 0, &mut s.query) == 0 {
                 for (path, handle) in [
+                    (
+                        w!("\\Processor Information(*)\\Processor Frequency"),
+                        &mut s.frequency,
+                    ),
                     (
                         w!("\\Processor Information(*)\\% Processor Time"),
                         &mut s.load,
@@ -150,6 +156,7 @@ impl Source {
                     let row = rows.entry(key).or_insert(Row {
                         id: key,
                         load: None,
+                        reported_mhz: None,
                         performance: None,
                     });
                     if is_load {
@@ -160,6 +167,13 @@ impl Source {
                 }
             });
         }
+        // Firmware/OS may expose a constant nominal value. Never use this for
+        // the physical clock, external channel, power or temperature columns.
+        self.each(self.frequency, |name, mhz| {
+            if let Some(row) = id(name).and_then(|k| rows.get_mut(&k)) {
+                row.reported_mhz = (1.0..=20000.).contains(&mhz).then_some(mhz);
+            }
+        });
         let mut hottest_zone: Option<f64> = None;
         self.each(self.thermal, |_, raw| {
             if let Some(t) = zone(raw) {
@@ -198,11 +212,13 @@ mod tests {
                 Row {
                     id: (0, 0),
                     load: Some(0.),
+                    reported_mhz: None,
                     performance: Some(175.),
                 },
                 Row {
                     id: (0, 1),
                     load: None,
+                    reported_mhz: None,
                     performance: None,
                 },
             ]),
@@ -212,4 +228,102 @@ mod tests {
         assert_eq!(frame.mean_performance(), 175.);
         assert!(Frame::default().busiest().is_nan());
     }
+}
+
+// WDDM exposes one instance per process/adapter/physical engine. Sum process
+// contributions ONLY within the same engine, then select the busiest engine.
+#[derive(Default)]
+struct Engines(BTreeMap<String, f64>);
+impl Engines {
+    fn add(&mut self, name: &str, value: f64) {
+        if !value.is_finite() || value < 0. {
+            return;
+        }
+        let Some((pid, engine)) = name
+            .strip_prefix("pid_")
+            .and_then(|s| s.split_once("_luid_"))
+        else {
+            return;
+        };
+        let Some((key, _)) = engine.split_once("_engtype_") else {
+            return;
+        };
+        if pid.parse::<u32>().is_err() || !key.contains("_phys_") || !key.contains("_eng_") {
+            return;
+        }
+        *self.0.entry(key.to_owned()).or_default() += value;
+    }
+    fn busiest(&self) -> f64 {
+        self.0
+            .values()
+            .copied()
+            .reduce(f64::max)
+            .map(|v| v.min(100.))
+            .unwrap_or(f64::NAN)
+    }
+}
+pub struct GpuCounters {
+    source: Source,
+    engine: isize,
+}
+impl GpuCounters {
+    pub fn open() -> Option<Self> {
+        let mut source = Source::default();
+        let mut engine = 0;
+        unsafe {
+            if PdhOpenQueryW(null(), 0, &mut source.query) != 0
+                || PdhAddEnglishCounterW(
+                    source.query,
+                    w!("\\GPU Engine(*)\\Utilization Percentage"),
+                    0,
+                    &mut engine,
+                ) != 0
+            {
+                return None;
+            }
+            source.primed = PdhCollectQueryData(source.query) == 0;
+        }
+        Some(Self { source, engine })
+    }
+    pub fn load(&mut self) -> f64 {
+        let ready = self.source.primed;
+        self.source.primed = unsafe { PdhCollectQueryData(self.source.query) == 0 };
+        if !ready || !self.source.primed {
+            return f64::NAN;
+        }
+        let mut engines = Engines::default();
+        self.source.each(self.engine, |n, v| engines.add(n, v));
+        engines.busiest()
+    }
+}
+#[test]
+fn gpu_busiest_engine_is_not_sum_of_adapters() {
+    let mut e = Engines::default();
+    e.add("invalid", 45.);
+    assert!(e.busiest().is_nan());
+    e.add("pid_4_luid_0x0_0x1_phys_0_eng_0_engtype_3D", 12.);
+    e.add("pid_5_luid_0x0_0x1_phys_0_eng_0_engtype_3D", 20.);
+    e.add("pid_5_luid_0x0_0x1_phys_0_eng_1_engtype_Copy", 21.);
+    e.add("pid_5_luid_0x0_0x2_phys_0_eng_0_engtype_3D", 19.);
+    assert_eq!(e.busiest(), 32.);
+}
+#[test]
+#[ignore = "requires a local WDDM driver"]
+fn live_windows_counters() {
+    let mut gpu = GpuCounters::open().unwrap();
+    let mut cpu = Source::new();
+    cpu.sample(true);
+    let mut ok = false;
+    for _ in 0..4 {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let load = gpu.load();
+        let f = cpu.sample(false);
+        println!(
+            "WDDM {load}% CPU rows {} reported MHz {:?}",
+            f.rows.len(),
+            f.rows.first().and_then(|r| r.reported_mhz)
+        );
+        ok |= (0.0..=100.).contains(&load);
+    }
+    assert!(ok);
 }

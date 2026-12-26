@@ -6,6 +6,7 @@ mod dialogs;
 mod hardware;
 mod http;
 mod identity;
+mod instance;
 mod memory_tools;
 mod preferences;
 mod ram_specs;
@@ -14,6 +15,7 @@ mod sensors;
 mod updates;
 mod window_fx;
 mod windows_cpu;
+mod workers;
 // Only baseline protocol regression tests retain the old implementation.
 #[cfg(test)]
 #[allow(dead_code)]
@@ -67,6 +69,7 @@ struct App {
     dock_config: tools_view::Dock,
     docked: bool,
     screens: usize,
+    inventory_job: Option<workers::Job<workers::Inventory>>,
     hardware: Vec<(String, String)>,
     hwscroll: scroll::Scroll,
     device: bool,
@@ -76,6 +79,8 @@ struct App {
     zoom: f32,
     extent: (f32, f32),
     dpi: f32,
+    refit_on_restore: bool,
+    minimized: bool,
     sizing: Option<window_fx::Drag>,
     window_fx: Option<window_fx::Tween>,
     ephemeral: bool,
@@ -101,7 +106,7 @@ struct App {
     portrait: Option<identity::Portrait>,
     animate: bool,
     animation: Option<bool>,
-    animation_hint: bool,
+    status_hint: Option<&'static str>,
     system_animation: bool,
     feedback: motion::Feedback,
 }
@@ -145,6 +150,7 @@ impl App {
                 dock_config: tools_view::Dock::default(),
                 docked: false,
                 screens: 1,
+                inventory_job: None,
                 hardware: vec![],
                 hwscroll: Default::default(),
                 device: false,
@@ -154,6 +160,8 @@ impl App {
                 zoom: 1.,
                 extent: (W as f32, H as f32),
                 dpi: GetDpiForSystem() as f32 / 96.,
+                refit_on_restore: false,
+                minimized: false,
                 sizing: None,
                 window_fx: None,
                 ephemeral: false,
@@ -180,10 +188,12 @@ impl App {
                 animate: animate != 0,
                 system_animation: animate != 0,
                 animation: None,
-                animation_hint: false,
+                status_hint: None,
                 feedback: Default::default(),
             };
-            a.refresh_hw();
+            if cfg!(test) {
+                a.apply_inventory((ram_specs::RamSpecs::read(), hardware::identify()));
+            }
             a
         }
     }
@@ -202,6 +212,33 @@ impl App {
             (w as f32 * self.scale).round() as i32,
             (h as f32 * self.scale).round() as i32,
         )
+    }
+    // The drawer uses native logical dimensions. The expanded view gives the
+    // chart all available space while keeping type at a uniform aspect ratio.
+    fn axes(&self) -> (f32, f32) {
+        if self.mini || self.docked || self.drawer() {
+            return (self.scale, self.scale);
+        }
+        (
+            self.scale * self.extent.0 / W as f32,
+            self.scale * self.extent.1 / H as f32,
+        )
+    }
+    fn fit_work(&mut self, width: i32, height: i32) {
+        if self.docked || width < 1 || height < 1 {
+            return;
+        }
+        let (w, h) = if self.mini { MINI } else { (W, H) };
+        self.scale = (self.dpi * if self.mini { 1. } else { self.zoom })
+            .min(width as f32 / w as f32)
+            .min(height as f32 / h as f32);
+        if !self.mini {
+            self.extent.0 = self.extent.0.min((width as f32 / self.scale).max(W as f32));
+            self.extent.1 = self
+                .extent
+                .1
+                .min((height as f32 / self.scale).max(H as f32));
+        }
     }
     fn drawer(&self) -> bool {
         !self.mini
@@ -232,8 +269,8 @@ impl App {
         self.panel.as_mut().map(|p| &mut p.scroll)
     }
     fn target(&self, l: LPARAM) -> usize {
-        let x = (l as i16 as f32 / self.scale) as i32;
-        let y = ((l >> 16) as i16 as f32 / self.scale) as i32;
+        let x = (l as i16 as f32 / self.axes().0) as i32;
+        let y = ((l >> 16) as i16 as f32 / self.axes().1) as i32;
         if self.docked {
             return tools_view::dock_hit(x, y, self.dock_config.height());
         }
@@ -321,9 +358,16 @@ impl App {
             ));
         }
     }
-    fn refresh_hw(&mut self) {
-        self.ram = ram_specs::RamSpecs::read();
-        self.hardware = hardware::identify();
+    fn refresh_hw(&mut self, hwnd: HWND) {
+        if self.inventory_job.is_none() {
+            self.inventory_job = workers::Job::start(hwnd, workers::HARDWARE, || {
+                (ram_specs::RamSpecs::read(), hardware::identify())
+            });
+        }
+    }
+    fn apply_inventory(&mut self, (ram, hardware): workers::Inventory) {
+        self.ram = ram;
+        self.hardware = hardware;
         let slots = if self.ram.slots > 0 {
             format!(" · 已装 {} / {} 槽", self.ram.installed, self.ram.slots)
         } else {
@@ -407,7 +451,9 @@ impl App {
         }
         // Start the visible history with the restored sources, even at long intervals.
         self.monitor.reset();
-        *self.data.back_mut().unwrap() = self.monitor.sample_at(self.interval);
+        if self.monitor.background.is_none() {
+            *self.data.back_mut().unwrap() = self.monitor.sample_at(self.interval);
+        }
     }
 }
 
@@ -478,21 +524,68 @@ unsafe fn export(hwnd: HWND, history: bool) {
         Err(e) => notify(hwnd, &format!("无法保存日志。\n{e}"), true),
     }
 }
+unsafe fn refit(hwnd: HWND) {
+    if IsIconic(hwnd) != 0 {
+        app(|a| a.refit_on_restore = true);
+        return;
+    }
+    if app(|a| a.docked) {
+        place_dock(hwnd);
+        return;
+    }
+    let mut r = zeroed();
+    if GetWindowRect(hwnd, &mut r) == 0 {
+        return;
+    }
+    let dpi = GetDpiForWindow(hwnd);
+    if dpi > 0 {
+        app(|a| {
+            a.dpi = dpi as f32 / 96.;
+            a.sizing = None;
+        });
+    }
+    resize(hwnd, r.left, r.top);
+    InvalidateRect(hwnd, null(), 0);
+}
 unsafe fn resize(hwnd: HWND, x: i32, y: i32) {
-    let ((w, h), mini, docked) = app(|a| (a.size(), a.mini, a.docked));
-    if docked {
+    resize_main(hwnd, x, y, false);
+}
+unsafe fn resize_main(hwnd: HWND, x: i32, y: i32, undock: bool) {
+    if app(|a| a.docked) {
         place_dock(hwnd);
         return;
     }
     let mut info: MONITORINFO = zeroed();
     info.cbSize = size_of::<MONITORINFO>() as u32;
-    GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info);
+    if GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info) == 0 {
+        return;
+    }
     let r = info.rcWork;
+    let ((w, h), mini) = app(|a| {
+        a.fit_work(r.right - r.left, r.bottom - r.top);
+        (a.size(), a.mini)
+    });
+    let left = x.min(r.right - w).max(r.left);
+    let top = y.min(r.bottom - h).max(r.top);
+    if undock
+        && window_fx::transition_to(
+            hwnd,
+            window_fx::Kind::Undock,
+            RECT {
+                left,
+                top,
+                right: left + w,
+                bottom: top + h,
+            },
+        )
+    {
+        return;
+    }
     SetWindowPos(
         hwnd,
         if mini { HWND_TOPMOST } else { HWND_NOTOPMOST },
-        x.min(r.right - w).max(r.left),
-        y.min(r.bottom - h).max(r.top),
+        left,
+        top,
         w,
         h,
         SWP_NOACTIVATE,
@@ -540,6 +633,9 @@ unsafe fn monitors() -> Vec<HMONITOR> {
 }
 
 unsafe fn place_dock(hwnd: HWND) {
+    position_dock(hwnd, false);
+}
+unsafe fn position_dock(hwnd: HWND, transition: bool) {
     let all = monitors();
     let (cfg, default_dpi) = app(|a| (a.dock_config, a.dpi));
     let mon = all
@@ -562,6 +658,7 @@ unsafe fn place_dock(hwnd: HWND) {
     let fit = ((r.right - r.left - 20) as f32 / DOCK_WIDTH as f32)
         .min((r.bottom - r.top - 20) as f32 / cfg.height() as f32);
     let (w, h) = app(|a| {
+        a.dpi = dpi;
         a.scale = dpi.min(fit).max(0.3);
         a.screens = all.len().max(1);
         a.size()
@@ -571,6 +668,21 @@ unsafe fn place_dock(hwnd: HWND) {
     } else {
         r.left + 10
     };
+    let top = r.top + 10;
+    if transition
+        && window_fx::transition_to(
+            hwnd,
+            window_fx::Kind::Dock,
+            RECT {
+                left,
+                top,
+                right: left + w,
+                bottom: top + h,
+            },
+        )
+    {
+        return;
+    }
     SetWindowPos(
         hwnd,
         if cfg.top {
@@ -698,9 +810,9 @@ unsafe fn tool_action(hwnd: HWND, id: usize) {
             });
             KillTimer(hwnd, 3);
             if docked {
-                place_dock(hwnd);
+                position_dock(hwnd, true);
             } else {
-                resize(hwnd, x, y);
+                resize_main(hwnd, x, y, true);
             }
         }
         DOCK_SIDE => app(|a| a.dock_config.right = !a.dock_config.right),
@@ -728,6 +840,9 @@ unsafe fn tool_action(hwnd: HWND, id: usize) {
 
 // Poll only while a request is in flight. No network work runs on the UI thread.
 unsafe fn check_updates(hwnd: HWND) {
+    if app(|a| a.updates.downloading() || a.updates.ready.is_some()) {
+        return;
+    }
     app(|a| a.updates.start());
     SetTimer(hwnd, 12, 180, None);
     InvalidateRect(hwnd, null(), 0);
@@ -742,7 +857,7 @@ unsafe fn program_action(hwnd: HWND, id: usize) {
                 a.cleaner.observe_pages(false);
                 a.device = id == 32;
                 if id == 30 {
-                    a.panel = Some(processes::Panel::new(a.selected.min(2)))
+                    a.panel = Some(processes::Panel::open(hwnd, a.selected.min(2)))
                 } else {
                     a.panel = None
                 }
@@ -755,7 +870,7 @@ unsafe fn program_action(hwnd: HWND, id: usize) {
             update_tool_timer(hwnd);
         }
         33 => app(|a| a.dialog = Some(Dialog::About)),
-        34 => app(|a| a.refresh_hw()),
+        34 => app(|a| a.refresh_hw(hwnd)),
         43 | 44 => {
             let mut dir = [0u16; 512];
             let len = windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW(
@@ -870,20 +985,40 @@ unsafe fn program_action(hwnd: HWND, id: usize) {
                 _ => {}
             }
         }
-        73 | 78 => {
-            let url = if id == 78 {
-                Some(updates::HOME.to_owned())
-            } else {
-                app(|a| a.updates.available.as_ref().map(|r| r.url.clone()))
-            };
-            let Some(url) = url else {
-                check_updates(hwnd);
+        73 => {
+            if app(|a| a.updates.checking() || a.updates.downloading()) {
                 return;
-            };
+            }
+            let ready = app(|a| a.updates.ready.as_ref().map(|r| r.path.clone()));
+            if let Some(path) = ready {
+                use std::os::windows::ffi::OsStrExt;
+                if MessageBoxW(hwnd,w!("安装包已通过 GitHub SHA-256 校验。此校验不代表数字签名。\n\n继续将退出 StillMeter，未导出的采样记录会丢失。确定打开安装向导吗？"),w!("安装 StillMeter 更新"),MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)!=IDYES{return;}
+                let file: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+                let result = windows_sys::Win32::UI::Shell::ShellExecuteW(
+                    hwnd,
+                    w!("open"),
+                    file.as_ptr(),
+                    w!("/Update"),
+                    null(),
+                    SW_SHOWNORMAL,
+                );
+                if result as isize > 32 {
+                    PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                } else {
+                    notify(hwnd, "未启动安装程序，当前窗口和记录已保留。", true);
+                }
+            } else if app(|a| a.updates.available.is_some()) {
+                app(|a| a.updates.download());
+                SetTimer(hwnd, 13, 150, None);
+            } else {
+                check_updates(hwnd);
+            }
+        }
+        78 => {
             let code = windows_sys::Win32::UI::Shell::ShellExecuteW(
                 hwnd,
                 w!("open"),
-                wide(&url).as_ptr(),
+                wide(updates::HOME).as_ptr(),
                 null(),
                 null(),
                 SW_SHOWNORMAL,
@@ -919,7 +1054,7 @@ unsafe fn action(hwnd: HWND, id: usize) {
         let mut r = zeroed();
         GetWindowRect(hwnd, &mut r);
         app(|a| {
-            a.extent = (W as f32, H as f32);
+            a.extent = (a.extent.0.max(W as f32), a.extent.1.max(H as f32));
             a.hover = NONE;
         });
         if id <= 4 {
@@ -949,6 +1084,26 @@ unsafe fn action(hwnd: HWND, id: usize) {
         .then(|| a.route())
     });
     match id {
+        READ_SOURCES => {
+            let msg = app(|a| a.current_sample().explain(a.paused));
+            MessageBoxW(
+                hwnd,
+                wide(&msg).as_ptr(),
+                w!("StillMeter · 数据来源与状态"),
+                MB_OK | MB_ICONINFORMATION,
+            );
+            return;
+        }
+        SCREENSHOT => {
+            if let Err(e) = app(|a| capture::save(a)) {
+                notify(hwnd, &format!("截图保存失败。{e}"), true);
+            } else if !app(|a| a.mini || a.docked || a.drawer()) {
+                app(|a| a.status_hint = Some("截图已保存"));
+                SetTimer(hwnd, 20, 1600, None);
+            }
+            InvalidateRect(hwnd, null(), 0);
+            return;
+        }
         76 => app(|a| a.cycle_animation()),
         SENSOR_TAB | MEMORY_TAB | CLEAN..=CPU_VIEW => tool_action(hwnd, id),
         30..=34 | 40..=50 | 70..=74 | 78..=79 | 10000.. => program_action(hwnd, id),
@@ -982,9 +1137,7 @@ unsafe fn action(hwnd: HWND, id: usize) {
                 resize(hwnd, r.left, r.top);
             }
         }
-        MIN => {
-            ShowWindow(hwnd, SW_MINIMIZE);
-        }
+        MIN => window_fx::start(hwnd, window_fx::Kind::Minimize),
         CLOSE | 75 => {
             SendMessageW(hwnd, WM_CLOSE, 0, 0);
             return;
@@ -1005,6 +1158,9 @@ unsafe fn action(hwnd: HWND, id: usize) {
         CANCEL => app(|a| a.settings = None),
         APPLY => app(|a| {
             if a.apply_rate() && !a.paused {
+                a.monitor.reset();
+                a.gap = true;
+                a.monitor.request(hwnd, a.interval);
                 SetTimer(hwnd, 1, a.interval, None);
             }
         }),
@@ -1015,11 +1171,15 @@ unsafe fn action(hwnd: HWND, id: usize) {
         }),
         SAVE => export(hwnd, false),
         GPU => {
-            let ok = app(|a| a.monitor.toggle_gpu());
+            let ok = app(|a| {
+                let ok = a.monitor.toggle_gpu();
+                a.monitor.request(hwnd, a.interval);
+                ok
+            });
             if !ok {
                 notify(
                     hwnd,
-                    "未检测到可用的 NVIDIA 显卡或 NVML 驱动。其他指标可继续使用。",
+                    "未找到可用的显卡驱动或 Windows GPU 引擎计数器。",
                     true,
                 );
             }
@@ -1028,7 +1188,7 @@ unsafe fn action(hwnd: HWND, id: usize) {
     }
     app(|a| {
         let new_overlay = a.overlay_bounds();
-        if a.mini || a.docked || !a.animate {
+        if a.window_fx.is_some() || a.mini || a.docked || !a.animate {
             a.motion = Default::default();
             a.feedback = Default::default();
         } else if old_overlay.is_some() != new_overlay.is_some() {
@@ -1048,7 +1208,7 @@ unsafe fn action(hwnd: HWND, id: usize) {
         }
     });
     if matches!(id, 0..=7) {
-        // Coalesce fast key repeats. WM_DESTROY always flushes the final selection.
+        // Coalesce rapid changes. WM_DESTROY always flushes the final selection.
         SetTimer(hwnd, 7, 400, None);
     } else if matches!(id, 9 | 14 | 25 | 70) {
         app(|a| a.persist())
@@ -1070,16 +1230,68 @@ unsafe fn scroll_by(hwnd: HWND, d: f32) {
 unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if matches!(
         msg,
-        WM_LBUTTONDOWN | WM_KEYDOWN | WM_MOUSEWHEEL | WM_CLOSE | WM_DPICHANGED
-    ) {
+        WM_LBUTTONDOWN | WM_MOUSEWHEEL | WM_CLOSE | WM_DPICHANGED
+    ) || (msg == WM_KEYDOWN && wp == VK_ESCAPE as usize && lp & (1 << 30) == 0)
+    {
         if let Some(f) = app(|a| a.window_fx) {
             if f.kind == window_fx::Kind::Close {
                 return 0;
             }
-            window_fx::advance(hwnd, true);
+            // A pointer message uses the old, moving client coordinates. Replaying it
+            // on a differently sized window can accidentally hit another button.
+            if matches!(msg, WM_LBUTTONDOWN | WM_MOUSEWHEEL) && f.kind != window_fx::Kind::Open {
+                return 0;
+            }
+            if matches!(msg, WM_LBUTTONDOWN | WM_MOUSEWHEEL) && f.kind == window_fx::Kind::Open {
+                let mut pt = POINT {
+                    x: lp as i16 as i32,
+                    y: (lp >> 16) as i16 as i32,
+                };
+                if msg == WM_LBUTTONDOWN {
+                    ClientToScreen(hwnd, &mut pt);
+                }
+                window_fx::advance(hwnd, true);
+                if msg == WM_LBUTTONDOWN {
+                    ScreenToClient(hwnd, &mut pt);
+                    let pos = ((pt.y as u16 as isize) << 16) | pt.x as u16 as isize;
+                    return SendMessageW(hwnd, msg, wp, pos);
+                }
+            } else {
+                window_fx::advance(hwnd, true);
+            }
         }
     }
     match msg {
+        id if id >= 0xc000 && id == tray::taskbar_created() => {
+            tray::refresh(hwnd);
+            return 0;
+        }
+        workers::HARDWARE => {
+            app(|a| {
+                if let Some(data) = workers::Job::take(&mut a.inventory_job) {
+                    a.apply_inventory(data);
+                }
+            });
+            InvalidateRect(hwnd, null(), 0);
+        }
+        workers::PROCESSES => {
+            app(|a| {
+                if let Some(panel) = a.panel.as_mut() {
+                    panel.receive(a.paused || a.dialog.is_some());
+                }
+            });
+            InvalidateRect(hwnd, null(), 0);
+        }
+        workers::SAMPLE => {
+            SendMessageW(hwnd, WM_TIMER, 19, 0);
+        }
+        instance::ACTIVATE => {
+            tray::restore(hwnd);
+            if app(|a| a.window_fx.is_none()) {
+                refit(hwnd);
+            }
+            return 0;
+        }
         WM_CLOSE => {
             window_fx::start(hwnd, window_fx::Kind::Close);
             return 0;
@@ -1088,8 +1300,20 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             tray::callback(hwnd, lp as u32);
             return 0;
         }
+        m if m == WM_APP + 95 => {
+            if IsWindowVisible(hwnd) != 0
+                && IsIconic(hwnd) == 0
+                && app(|a| a.window_fx.is_none() && !a.tray.active)
+            {
+                window_fx::start(hwnd, window_fx::Kind::Open);
+            }
+            return 0;
+        }
         WM_ERASEBKGND => return 1,
         WM_SETTINGCHANGE => {
+            if wp == SPI_SETWORKAREA as usize {
+                SetTimer(hwnd, 18, 150, None);
+            }
             let mut enabled = 1i32;
             SystemParametersInfoW(
                 SPI_GETCLIENTAREAANIMATION,
@@ -1127,7 +1351,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             if w > 0 && h > 0 {
                 let active = app(|a| {
                     let now = Instant::now();
-                    a.motion.tick(now) | a.feedback.tick(now)
+                    a.motion.present(now) | a.feedback.tick(now)
                 });
                 if active && IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 {
                     motion::pace(hwnd);
@@ -1156,6 +1380,27 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             return 1;
         }
         WM_TIMER => {
+            if wp == 20 {
+                KillTimer(hwnd, 20);
+                app(|a| a.status_hint = None);
+                InvalidateRect(hwnd, null(), 0);
+                return 0;
+            }
+            if wp == 13 {
+                if app(|a| a.updates.poll_download()) {
+                    KillTimer(hwnd, 13);
+                }
+                InvalidateRect(hwnd, null(), 0);
+                return 0;
+            }
+            if wp == 18 {
+                KillTimer(hwnd, 18);
+                if app(|a| a.sizing.take().is_some()) {
+                    ReleaseCapture();
+                }
+                refit(hwnd);
+                return 0;
+            }
             if wp == 11 {
                 KillTimer(hwnd, 11);
                 if app(|a| a.updates.automatic) {
@@ -1176,12 +1421,6 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             }
             if wp == 10 {
                 window_fx::advance(hwnd, false);
-                return 0;
-            }
-            if wp == 9 {
-                KillTimer(hwnd, 9);
-                app(|a| a.animation_hint = false);
-                InvalidateRect(hwnd, null(), 0);
                 return 0;
             }
             if wp == 8 {
@@ -1243,7 +1482,8 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 return 0;
             }
             if wp == 4 {
-                DestroyWindow(hwnd);
+                KillTimer(hwnd, 4);
+                PostMessageW(hwnd, WM_CLOSE, 0, 0);
                 return 0;
             }
             if wp == 3 {
@@ -1253,16 +1493,36 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 app(|a| {
                     if let Some(p) = a.panel.as_mut() {
                         if !a.paused && !p.closed && a.dialog.is_none() && !p.scroll.dragging() {
-                            p.refresh();
+                            p.receive(false);
+                            p.request(hwnd);
                         }
                     }
                 });
-            } else if wp == 1 {
+            } else if wp == 1 || wp == 19 {
                 let draw = app(|a| {
-                    if a.paused {
-                        return false;
-                    }
-                    let mut sample = a.monitor.sample_at(a.interval);
+                    let mut sample = if a.monitor.background.is_some() {
+                        if wp == 1 {
+                            if !a.paused {
+                                a.monitor.request(hwnd, a.interval);
+                            }
+                            return false;
+                        }
+                        let Some(frame) = a.monitor.receive() else {
+                            if !a.paused {
+                                a.monitor.request(hwnd, a.interval);
+                            }
+                            return false;
+                        };
+                        if a.paused {
+                            return false;
+                        }
+                        frame
+                    } else {
+                        if a.paused || wp == 19 {
+                            return false;
+                        }
+                        a.monitor.sample_at(a.interval)
+                    };
                     if let [one] = a.ram.configured_mt.as_slice() {
                         sample.ram_configured_mt = f64::from(*one);
                     }
@@ -1303,6 +1563,12 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             }
         }
         WM_DPICHANGED => {
+            if lp == 0 || (wp & 65535) == 0 {
+                return 0;
+            }
+            if app(|a| a.sizing.take().is_some()) {
+                ReleaseCapture();
+            }
             let r = *(lp as *const RECT);
             if app(|a| a.docked) {
                 place_dock(hwnd);
@@ -1314,7 +1580,30 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             });
             resize(hwnd, r.left, r.top);
         }
-        WM_DISPLAYCHANGE if app(|a| a.docked) => place_dock(hwnd),
+        WM_SIZE if wp == SIZE_MINIMIZED as usize => {
+            app(|a| a.minimized = true);
+        }
+        WM_SIZE
+            if wp == SIZE_RESTORED as usize
+                && app(|a| a.sizing.is_none() && a.window_fx.is_none()) =>
+        {
+            if app(|a| std::mem::take(&mut a.minimized)) {
+                // Animate after Windows finishes restoring the native placement.
+                PostMessageW(hwnd, WM_APP + 95, 0, 0);
+            }
+            // Do not refit on every SetWindowPos; delay only a pending topology change.
+            if app(|a| a.refit_on_restore) {
+                app(|a| a.refit_on_restore = false);
+                SetTimer(hwnd, 18, 100, None);
+            }
+        }
+        WM_DISPLAYCHANGE => {
+            SetTimer(hwnd, 18, 150, None);
+        }
+        WM_EXITSIZEMOVE if app(|a| !a.docked) => {
+            refit(hwnd);
+            app(|a| a.persist());
+        }
         WM_GETMINMAXINFO => {
             if app(|a| a.window_fx.is_some()) {
                 return 0;
@@ -1362,7 +1651,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             };
             scroll_by(hwnd, -delta / 120. * step);
         }
-        WM_LBUTTONUP | WM_CAPTURECHANGED => {
+        WM_LBUTTONUP | WM_CAPTURECHANGED | WM_CANCELMODE => {
             let active = app(|a| {
                 let resizing = a.sizing.take().is_some();
                 if resizing {
@@ -1376,11 +1665,14 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                     resizing
                 }
             });
-            if active && msg == WM_LBUTTONUP {
+            if active && msg != WM_CAPTURECHANGED && GetCapture() == hwnd {
                 ReleaseCapture();
             }
             if active {
                 InvalidateRect(hwnd, null(), 0);
+            }
+            if msg == WM_CANCELMODE {
+                return DefWindowProcW(hwnd, msg, wp, lp);
             }
         }
         WM_LBUTTONDOWN => {
@@ -1398,12 +1690,14 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             let (id, drag) = app(|a| {
                 (
                     a.target(lp),
-                    !a.docked && (a.mini || ((lp >> 16) as i16 as f32) < 56. * a.scale),
+                    !a.docked
+                        && a.overlay_bounds().is_none()
+                        && (a.mini || ((lp >> 16) as i16 as f32) < 56. * a.axes().1),
                 )
             });
             if id == BAR {
                 app(|a| {
-                    let y = (lp >> 16) as i16 as f32 / a.scale;
+                    let y = (lp >> 16) as i16 as f32 / a.axes().1;
                     if let Some(s) = a.list() {
                         s.begin(y);
                     }
@@ -1414,7 +1708,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
             } else if id != PLOT && id != NONE {
                 app(|a| {
-                    if a.animate && !a.mini && !a.docked {
+                    if a.animate {
                         a.feedback.press(id, Instant::now());
                     }
                 });
@@ -1422,18 +1716,26 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             }
         }
         WM_MOUSEMOVE => {
+            // Resize and scrollbar capture can also receive passive pointer moves.
+            // Use the button state from this message, not a later global cursor poll.
+            const MK_LBUTTON: WPARAM = 0x0001;
+            let dragging = wp & MK_LBUTTON != 0 && GetCapture() == hwnd;
             if let Some(drag) = app(|a| a.sizing) {
-                drag.update(hwnd, lp);
+                if dragging {
+                    drag.update(hwnd, lp);
+                }
                 return 0;
             }
             if app(|a| a.window_fx.is_some()) {
                 return 0;
             }
             if app(|a| {
-                let y = (lp >> 16) as i16 as f32 / a.scale;
+                let y = (lp >> 16) as i16 as f32 / a.axes().1;
                 if let Some(s) = a.list() {
                     if s.dragging() {
-                        s.drag_to(y);
+                        if dragging {
+                            s.drag_to(y);
+                        }
                         return true;
                     }
                 }
@@ -1446,8 +1748,8 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             let changed = app(|a| {
                 let id = a.target(lp);
                 let redraw = id != a.hover || id == PLOT;
-                a.mouse = lp as i16 as f32 / a.scale;
-                if id != a.hover && a.animate && !a.mini && !a.docked {
+                a.mouse = lp as i16 as f32 / a.axes().0;
+                if id != a.hover && a.animate {
                     a.feedback.enter(id, Instant::now());
                 }
                 a.hover = id;
@@ -1489,60 +1791,47 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
         }
         WM_KEYDOWN => {
             let key = wp as u16;
-            if key == VK_ESCAPE && app(|a| a.drawer()) {
-                action(hwnd, EXPAND);
-                return 0;
-            }
-            if key == VK_F8 && lp & (1 << 30) == 0 {
-                app(|a| {
-                    a.cycle_animation();
-                    a.animation_hint = true;
-                });
-                SetTimer(hwnd, 9, 1600, None);
-                InvalidateRect(hwnd, null(), 0);
-                return 0;
-            }
-            if key == VK_F1 {
-                if lp & (1 << 30) == 0 {
-                    let msg = app(|a| a.current_sample().explain(a.paused));
-                    MessageBoxW(
-                        hwnd,
-                        wide(&msg).as_ptr(),
-                        w!("StillMeter · 数据来源与状态"),
-                        MB_OK | MB_ICONINFORMATION,
-                    );
-                }
-                return 0;
-            }
-            if key == VK_F12 {
-                if let Err(e) = app(|a| capture::save(a)) {
-                    notify(hwnd, &format!("截图保存失败。{e}"), true);
-                }
-                return 0;
-            }
-            if app(|a| a.docked) {
-                match wp as u16 {
-                    VK_ESCAPE | 0x44 => action(hwnd, DOCK),
-                    VK_SPACE => action(hwnd, PAUSE),
-                    _ => (),
-                }
+            if lp & (1 << 30) != 0 && matches!(key, VK_ESCAPE | VK_RETURN) {
                 return 0;
             }
             if app(|a| a.dialog.is_some()) {
                 if key == VK_ESCAPE {
                     action(hwnd, 71)
-                } else if key == VK_RETURN
-                    && app(|a| {
-                        matches!(a.dialog, Some(Dialog::Notice(_) | Dialog::MemoryClean(..)))
-                    })
-                {
+                } else if key == VK_RETURN && app(|a| matches!(a.dialog, Some(Dialog::Notice(_)))) {
                     action(hwnd, 72)
                 }
                 return 0;
             }
             if app(|a| a.welcome.is_some()) {
-                if key == VK_RETURN || key == VK_ESCAPE {
+                if matches!(key, VK_RETURN | VK_ESCAPE) {
                     action(hwnd, 70)
+                }
+                return 0;
+            }
+            if let Some(id) = app(|a| a.settings.as_mut().map(|d| d.key(key))) {
+                if id != NONE {
+                    action(hwnd, id);
+                }
+                return 0;
+            }
+            if key == VK_ESCAPE {
+                let id = app(|a| {
+                    if a.docked {
+                        DOCK
+                    } else if a.mini {
+                        SIZE
+                    } else if a.drawer() {
+                        EXPAND
+                    } else if a.cpu_detail {
+                        CPU_DETAIL
+                    } else if a.panel.is_some() || a.device || a.tools_page != 0 {
+                        31
+                    } else {
+                        NONE
+                    }
+                });
+                if id != NONE {
+                    action(hwnd, id);
                 }
                 return 0;
             }
@@ -1561,48 +1850,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                     return 0;
                 }
             }
-            if lp & (1 << 30) != 0 && key != VK_BACK {
-                return 0;
-            }
-
-            if let Some(id) = app(|a| a.settings.as_mut().map(|d| d.key(wp as u16))) {
-                action(hwnd, id);
-                return 0;
-            }
-            let id = match wp as u16 {
-                0x44 if !app(|a| a.mini) => DOCK,
-                0x54 if !app(|a| a.mini) => SENSOR_TAB,
-                0x41 if app(|a| a.tools_page == SENSOR_TAB && !a.mini) => CHANNEL_SOURCE,
-                0x43 if !app(|a| a.mini) => CPU_DETAIL,
-                VK_ESCAPE if app(|a| a.cpu_detail && !a.mini) => CPU_DETAIL,
-                0x4c if !app(|a| a.mini) => MEMORY_TAB,
-                0x4b if !app(|a| a.mini) => TRAY_HIDE,
-                0x50 if app(|a| a.mini) => NONE,
-                0x50 => {
-                    if app(|a| a.panel.is_some()) {
-                        31
-                    } else {
-                        30
-                    }
-                }
-                0x48 if !app(|a| a.mini) => {
-                    if app(|a| a.device) {
-                        31
-                    } else {
-                        32
-                    }
-                }
-                VK_ESCAPE if app(|a| a.panel.is_some() || a.device || a.tools_page != 0) => 31,
-                VK_SPACE => PAUSE,
-                VK_ESCAPE if app(|a| a.mini) => SIZE,
-                0x4d => SIZE,
-                0x53 if GetKeyState(VK_CONTROL as i32) < 0 => SAVE,
-                0x31..=0x35 => wp - 0x31,
-                VK_UP => app(|a| (a.selected + 4) % 5),
-                VK_DOWN => app(|a| (a.selected + 1) % 5),
-                _ => NONE,
-            };
-            action(hwnd, id);
+            return DefWindowProcW(hwnd, msg, wp, lp);
         }
         WM_DESTROY => {
             tray::remove(hwnd);
@@ -1627,6 +1875,17 @@ fn main() {
         std::process::exit(87);
     }
     unsafe {
+        let ephemeral = std::env::args_os()
+            .skip(1)
+            .any(|s| s == "--temporary" || s.to_string_lossy().starts_with("--duration="));
+        let guard = if ephemeral {
+            None
+        } else {
+            match instance::Guard::acquire() {
+                Ok(g) => Some(g),
+                Err(()) => return,
+            }
+        };
         ImmDisableIME(0);
         windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(w!(
             "SILENTGOD0726.StillMeter.3"
@@ -1650,8 +1909,8 @@ fn main() {
         wc.hIcon = LoadIconW(instance, 1 as _);
         RegisterClassW(&wc);
         app(|a| {
-            a.ephemeral = std::env::args_os()
-                .any(|s| s.to_string_lossy().starts_with("--duration=") || s == "--temporary");
+            a.ephemeral = ephemeral;
+            a.monitor.background = workers::Sampler::new();
             a.restore();
         });
         let mut duration = None;
@@ -1679,13 +1938,28 @@ fn main() {
         app(|a| a.data.back_mut().unwrap().period_ms = a.interval);
         let mut work: RECT = zeroed();
         SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut work as *mut RECT).cast(), 0);
-        let (w, h) = app(|a| {
-            let fit = ((work.right - work.left) as f32 / W as f32)
-                .min((work.bottom - work.top) as f32 / H as f32);
-            if !a.mini {
-                a.zoom = a.zoom.min((fit / a.dpi).max(0.6));
+        // Fit a saved window on its original display, not on the primary monitor.
+        let (saved_x, saved_y) = app(|a| a.position);
+        if saved_x != i32::MIN {
+            let mon = MonitorFromPoint(
+                POINT {
+                    x: saved_x,
+                    y: saved_y,
+                },
+                MONITOR_DEFAULTTONEAREST,
+            );
+            let mut info: MONITORINFO = zeroed();
+            info.cbSize = size_of::<MONITORINFO>() as u32;
+            if GetMonitorInfoW(mon, &mut info) != 0 {
+                work = info.rcWork;
             }
-            a.scale = a.dpi * if a.mini { 1. } else { a.zoom };
+            let (mut dx, mut dy) = (96, 96);
+            if GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) >= 0 && dx > 0 {
+                app(|a| a.dpi = dx as f32 / 96.);
+            }
+        }
+        let (w, h) = app(|a| {
+            a.fit_work(work.right - work.left, work.bottom - work.top);
             a.size()
         });
         let (x, y) = app(|a| {
@@ -1695,7 +1969,10 @@ fn main() {
                     (work.bottom + work.top - h) / 2,
                 )
             } else {
-                a.position
+                (
+                    saved_x.min(work.right - w).max(work.left),
+                    saved_y.min(work.bottom - h).max(work.top),
+                )
             }
         });
         let hwnd = CreateWindowExW(
@@ -1725,17 +2002,27 @@ fn main() {
             GdiplusShutdown(token);
             return;
         }
+        let _ = tray::taskbar_created();
+        if let Some(g) = &guard {
+            g.register(hwnd);
+        }
+        app(|a| a.dpi = GetDpiForWindow(hwnd).max(96) as f32 / 96.);
         resize(hwnd, x, y);
         let round = 2i32;
         DwmSetWindowAttribute(hwnd, 33, (&round as *const i32).cast(), 4);
+        app(|a| {
+            a.refresh_hw(hwnd);
+            if a.monitor.background.is_some() {
+                a.gap = true;
+                a.monitor.request(hwnd, a.interval);
+            }
+        });
         SetTimer(hwnd, 1, app(|a| a.interval), None);
         update_tool_timer(hwnd);
         if let Some(seconds) = duration {
             SetTimer(hwnd, 4, seconds * 1000, None);
         }
-        if duration.is_none() {
-            window_fx::start(hwnd, window_fx::Kind::Open);
-        }
+        window_fx::start(hwnd, window_fx::Kind::Open);
         if app(|a| a.updates.automatic) {
             SetTimer(hwnd, 11, 6000, None);
         }

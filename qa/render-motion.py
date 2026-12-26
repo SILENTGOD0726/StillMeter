@@ -5,7 +5,9 @@ p=pathlib.Path('build/v3')
 times=json.loads((p/'present.json').read_text())
 assert times and (p/'frames.bgra').stat().st_size==len(times)*1000*640*4
 fps=60
-dest=p/'StillMeter-3.0.1-motion.mp4'
+import tomllib
+version=tomllib.loads(pathlib.Path("Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
+dest=p/f'StillMeter-{version}-motion.mp4'
 cmd=['ffmpeg','-y','-v','error','-f','rawvideo','-pixel_format','bgra','-video_size','1000x640','-framerate',str(fps),'-i','-','-c:v','libx264','-preset','veryfast','-crf','14','-pix_fmt','yuv420p','-movflags','+faststart',str(dest)]
 proc=subprocess.Popen(cmd,stdin=subprocess.PIPE)
 with (p/'frames.bgra').open('rb') as f:

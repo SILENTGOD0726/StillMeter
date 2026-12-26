@@ -7,7 +7,7 @@ RequestExecutionLevel user
 !include "FileFunc.nsh"
 
 !ifndef VERSION
-    !define VERSION "3.0.1"
+    !define VERSION "3.0.3"
 !endif
 !ifndef OUTPUT_DIR
     !define OUTPUT_DIR "dist\${VERSION}"
@@ -17,7 +17,7 @@ OutFile "${OUTPUT_DIR}\StillMeter-${VERSION}-Setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\StillMeter-3"
 SetCompressor /SOLID lzma
 BrandingText "StillMeter ${VERSION}   /   SILENTGOD0726"
-VIProductVersion "3.0.1.0"
+VIProductVersion "3.0.3.0"
 VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "ProductName" "StillMeter"
 VIAddVersionKey "FileDescription" "StillMeter Installer"
@@ -74,7 +74,33 @@ Function .onInit
         MessageBox MB_ICONSTOP "此版本需要 64 位 Windows。"
         Abort
     ${EndIf}
+    ; Let the in-app updater finish closing without killing another process.
+    StrCpy $2 25
+    wait_for_window:
+    FindWindow $1 "StillMeterV3"
+    StrCmp $1 0 ready_to_install
+    IntOp $2 $2 - 1
+    IntCmp $2 0 prompt_close
+    Sleep 120
+    Goto wait_for_window
+    prompt_close:
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "请先导出需要的记录并退出 StillMeter，再重试安装。" /SD IDCANCEL IDRETRY wait_again
+    Abort
+    wait_again:
+    StrCpy $2 10
+    Goto wait_for_window
+    ready_to_install:
     ${GetParameters} $0
+    ClearErrors
+    ${GetOptions} $0 "/Update" $1
+    ${IfNot} ${Errors}
+        ${IfNot} ${FileExists} "$DESKTOP\StillMeter 3.lnk"
+            !insertmacro UnselectSection ${Desktop}
+        ${EndIf}
+        ${IfNot} ${FileExists} "$SMPROGRAMS\StillMeter 3.lnk"
+            !insertmacro UnselectSection ${StartMenu}
+        ${EndIf}
+    ${EndIf}
     ClearErrors
     ${GetOptions} $0 "/NoDesktop" $1
     ${IfNot} ${Errors}

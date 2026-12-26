@@ -123,6 +123,7 @@ impl Feedback {
 #[derive(Default)]
 pub struct Motion {
     start: Option<Instant>,
+    last_presented: Option<Instant>,
     prev: [f32; 3],
     pub offset: [f32; 3],
     pub opacity: u8,
@@ -195,8 +196,24 @@ impl Motion {
         }
         self.prev = self.offset;
         self.start = Some(now);
+        self.last_presented = None;
         self.opacity = 255;
         self.capture = !self.range_only;
+    }
+    pub fn present(&mut self, now: Instant) -> bool {
+        let Some(start) = self.start else {
+            return false;
+        };
+        // Skip time spent preparing the first surface, then bound missed refreshes.
+        let last = self.last_presented.replace(now);
+        let gap = now.saturating_duration_since(last.unwrap_or(start));
+        let budget = if last.is_some() {
+            Duration::from_millis(32)
+        } else {
+            Duration::ZERO
+        };
+        self.start = Some(start + gap.saturating_sub(budget));
+        self.tick(now)
     }
     pub fn tick(&mut self, now: Instant) -> bool {
         let Some(start) = self.start else {
@@ -346,7 +363,7 @@ pub fn next_sample(a: &App) {
             }
             if old.tick <= a.refresh {
                 shift =
-                    (new.tick.saturating_duration_since(old.tick).as_secs_f32() * 620. * a.scale
+                    (new.tick.saturating_duration_since(old.tick).as_secs_f32() * 620. * a.axes().0
                         / 60.)
                         .round() as i32;
                 break;
@@ -378,12 +395,13 @@ pub fn frame_region(a: &App) -> Option<RECT> {
         }
         r.chart?;
         r.chart_frame = true;
-        let px = |x: f32| (x * a.scale).round() as i32;
+        let px = |x: f32| (x * a.axes().0).round() as i32;
+        let py = |y: f32| (y * a.axes().1).round() as i32;
         Some(RECT {
             left: px(278.),
-            top: px(280.),
+            top: py(280.),
             right: px(905.),
-            bottom: px(500.),
+            bottom: py(500.),
         })
     })
 }
@@ -405,7 +423,7 @@ pub unsafe fn paint(dc: HDC, w: i32, h: i32, a: &mut App) {
             {
                 let (tw, th) = a.size();
                 r.tween = Surface::new(dc, tw, th).map(|s| {
-                    a.draw(&Canvas::new(s.dc, a.scale));
+                    a.draw(&Canvas::layout(s.dc, a));
                     (fx.start, s)
                 });
             }
@@ -439,6 +457,42 @@ pub unsafe fn paint(dc: HDC, w: i32, h: i32, a: &mut App) {
                         );
                     }
                     return;
+                }
+                if matches!(fx.kind, Kind::Dock | Kind::Undock) {
+                    if let Some(old) = &r.front {
+                        // Keep the two layouts at their native aspect ratios as the frame narrows.
+                        let paint_fit = |s: &Surface, alpha: u8| {
+                            let scale = (w as f32 / s.w as f32).max(h as f32 / s.h as f32);
+                            let dw = (s.w as f32 * scale).ceil() as i32;
+                            let dh = (s.h as f32 * scale).ceil() as i32;
+                            AlphaBlend(
+                                dc,
+                                (w - dw) / 2,
+                                0,
+                                dw,
+                                dh,
+                                s.dc,
+                                0,
+                                0,
+                                s.w,
+                                s.h,
+                                BLENDFUNCTION {
+                                    BlendOp: 0,
+                                    BlendFlags: 0,
+                                    SourceConstantAlpha: alpha,
+                                    AlphaFormat: 0,
+                                },
+                            );
+                        };
+                        let alpha = (255. * smooth((fx.progress - 0.34) / 0.32)) as u8;
+                        if alpha < 255 {
+                            paint_fit(old, 255);
+                        }
+                        if alpha > 0 {
+                            paint_fit(dst, alpha);
+                        }
+                        return;
+                    }
                 }
                 if matches!(fx.kind, Kind::Compact | Kind::Expand) {
                     if let Some(src) = &r.front {
@@ -488,7 +542,7 @@ pub unsafe fn paint(dc: HDC, w: i32, h: i32, a: &mut App) {
             a.motion = Motion::default();
         }
         let Some(front) = r.front.as_ref() else {
-            a.draw(&Canvas::new(dc, a.scale));
+            a.draw(&Canvas::layout(dc, a));
             return;
         };
         if a.motion.start.is_some()
@@ -507,14 +561,16 @@ pub unsafe fn paint(dc: HDC, w: i32, h: i32, a: &mut App) {
             r.chart = None;
         }
         let chart_only = std::mem::take(&mut r.chart_frame) && r.chart.is_some();
-        let px = |n: f32| (n * a.scale).round() as i32;
+        let (sx, sy) = a.axes();
+        let px = |n: f32| (n * sx).round() as i32;
+        let py = |n: f32| (n * sy).round() as i32;
         let (x, y) = if a.motion.modal {
             (0, 0)
         } else {
-            (px(234.), px(72.))
+            (px(234.), py(72.))
         };
         let width = w - x;
-        let height = if a.motion.modal { h } else { px(568.) - y };
+        let height = if a.motion.modal { h } else { py(568.) - y };
         if a.motion.capture {
             a.motion.capture = false;
             r.target = None;
@@ -532,11 +588,11 @@ pub unsafe fn paint(dc: HDC, w: i32, h: i32, a: &mut App) {
             if let Some(dst) = &r.target {
                 BitBlt(front.dc, 0, 0, w, h, dst.dc, 0, 0, SRCCOPY);
                 if !a.motion.modal {
-                    let canvas = Canvas::new(front.dc, a.scale);
+                    let canvas = Canvas::layout(front.dc, a);
                     a.moving_controls(&canvas);
                 }
             } else {
-                a.draw(&Canvas::new(front.dc, a.scale));
+                a.draw(&Canvas::layout(front.dc, a));
                 if snapshot {
                     r.target = Surface::new(dc, w, h);
                     if let Some(dst) = &r.target {
@@ -556,7 +612,9 @@ pub unsafe fn paint(dc: HDC, w: i32, h: i32, a: &mut App) {
                         let c = Canvas::new(front.dc, 1.);
                         c.shadow_strip(0, 0, w, h, (128. * t) as u32);
                     }
-                    let [l, top, bw, bh] = a.motion.bounds.map(|v| px(v as f32));
+                    let [x0, y0, w0, h0] = a.motion.bounds;
+                    let (l, top, bw, bh) =
+                        (px(x0 as f32), py(y0 as f32), px(w0 as f32), py(h0 as f32));
                     let scale = 0.90 + 0.10 * t;
                     let dw = (bw as f32 * scale).round() as i32;
                     let dh = (bh as f32 * scale).round() as i32;
@@ -648,8 +706,9 @@ pub unsafe fn paint(dc: HDC, w: i32, h: i32, a: &mut App) {
         if let Some((start, dx)) = r.chart {
             let t = (start.elapsed().as_secs_f32() / 0.170).min(1.);
             let offset = (dx as f32 * (1. - t) * (1. - t) * (1. + 2. * t)).round() as i32;
-            let px = |x: f32| (x * a.scale).round() as i32;
-            let (l, top, right, bottom) = (px(278.), px(280.), px(905.), px(500.));
+            let px = |x: f32| (x * a.axes().0).round() as i32;
+            let py = |y: f32| (y * a.axes().1).round() as i32;
+            let (l, top, right, bottom) = (px(278.), py(280.), px(905.), py(500.));
             if offset > 0 {
                 // Reveal only the actual range, never duplicate the leftmost samples.
                 BitBlt(
@@ -692,6 +751,33 @@ pub unsafe fn paint(dc: HDC, w: i32, h: i32, a: &mut App) {
         #[cfg(test)]
         crate::checks::record_frame(front.dc, front.bmp, w, h);
     });
+}
+#[test]
+fn slow_first_paint_preserves_page_and_overlay_motion() {
+    let mut m = Motion::default();
+    let a = Route {
+        tab: 0,
+        metric: 0,
+        range: 0,
+        detail: 0,
+    };
+    let t = Instant::now();
+    for modal in [false, true] {
+        if modal {
+            m.overlay(true, [0, 0, 300, 200], t);
+        } else {
+            m.begin(a, Route { tab: 1, ..a }, t);
+        }
+        let first = t + Duration::from_millis(480);
+        assert!(m.present(first));
+        assert_eq!(m.progress, 0.);
+        assert!(m.present(first + Duration::from_millis(390)));
+        assert!(m.progress > 0. && m.progress < 0.5);
+        for i in 1..=25 {
+            m.present(first + Duration::from_millis(390 + i * 16));
+        }
+        assert!(m.start.is_none());
+    }
 }
 #[test]
 fn continuity_and_settle() {

@@ -89,7 +89,7 @@ pub fn sensor_hit(x: i32, y: i32) -> usize {
 
 pub fn dock_hit(x: i32, y: i32, height: i32) -> usize {
     match (x, y) {
-        (230..=265, 10..=47) => DOCK,
+        (174..=265, 10..=47) => DOCK,
         (267..=304, 10..=47) => CLOSE,
         (15..=290, _) if (height - 61..=height - 30).contains(&y) => DOCK_MEMORY,
         _ => NONE,
@@ -738,6 +738,9 @@ impl App {
                 &compact(0, load),
                 0,
             );
+            if let Some(mhz) = r.reported_mhz {
+                c.right(x + 82., y + 48., 70., 11.5, MUTE, &format!("{mhz:.0} MHz"));
+            }
             c.rect(x + 13., y + 68., 138., 4., 2., LINE);
             if load > 0. {
                 let width = (138. * load / 100.) as f32;
@@ -759,7 +762,7 @@ impl App {
             684.,
             11.5,
             MUTE,
-            "横条表示负载，底色标出最高负载。右上角为相对性能，100% 对应标称性能。",
+            "横条为负载。MHz 为 Windows 报告值，可能固定在标称频率。右上角为相对性能。",
         );
     }
     fn draw_channels(&self, c: &Canvas) {
@@ -899,9 +902,9 @@ impl App {
             c,
             [601., 101., 199., 36.],
             if active {
-                "停用 Afterburner · A"
+                "停用硬件读数"
             } else {
-                "接入硬件读数 · A"
+                "接入硬件读数"
             },
             active,
             self.hover == CHANNEL_SOURCE,
@@ -964,7 +967,9 @@ impl App {
             pair_rows(c, x + 13., y + 47., 194., 21., &rows, false);
             if i == 2 && self.monitor.enabled() {
                 let fan = label_measure(sample.fan_pct, 0, "%");
-                let note = if sample.fan_pct.is_finite() {
+                let note = if sample.gpu_windows {
+                    "Windows GPU 引擎".into()
+                } else if sample.fan_pct.is_finite() {
                     format!("风扇目标 {fan}")
                 } else if sample.vram_total.is_finite() {
                     format!("显存 {:.1} GiB", sample.vram_total / GIB)
@@ -1073,14 +1078,26 @@ impl App {
             RAIL,
         );
         identity::mark(c, 18., 23., 0.72, GOLD);
-        c.text(53., 30., 170., 17., true, WHITE, "StillMeter", 0);
-        if self.hover == DOCK {
-            c.rect(229., 12., 37., 32., 7., 0x275649);
+        c.text(53., 30., 118., 17., true, WHITE, "StillMeter", 0);
+        c.rect(
+            174.,
+            12.,
+            91.,
+            32.,
+            9.,
+            crate::view::tint(0x235349, 0x397466, self.heat(DOCK)),
+        );
+        if self.heat(CLOSE) > 0. {
+            c.rect(
+                267.,
+                12.,
+                37.,
+                32.,
+                7.,
+                crate::view::tint(RAIL, 0x823e33, self.heat(CLOSE)),
+            );
         }
-        if self.hover == CLOSE {
-            c.rect(267., 12., 37., 32., 7., 0x823e33);
-        }
-        c.center(229., 28., 37., 16., JADE, "↗");
+        c.center(174., 28., 91., 13., JADE, "返回主窗  ↗");
         c.center(267., 28., 37., 18., WHITE, "×");
         let mut y = 57.;
         for (i, name) in GROUPS.iter().enumerate() {
@@ -1089,7 +1106,7 @@ impl App {
             }
             let mut rows = self.sensor_group(i);
             if i == 2 && !self.monitor.enabled() {
-                rows[0] = ("监控未开启", "按 D 返回开启".into());
+                rows[0] = ("监控未开启", "返回主窗开启".into());
             }
             let height = 32. + rows.len() as f32 * 22.;
             c.rect(13., y, 280., height, 10., 0x194a3e);
@@ -1139,9 +1156,9 @@ impl App {
             11.,
             0xbdd1c6,
             if self.paused {
-                "已暂停  ·  空格继续"
+                "已暂停"
             } else {
-                "实时监控  ·  D 返回主窗"
+                "正在监控"
             },
         );
     }

@@ -1,3 +1,5 @@
+pub const SCREENSHOT: usize = 151;
+pub const READ_SOURCES: usize = 152;
 use crate::{canvas::*, identity, monitor::*, App};
 pub const W: i32 = 1000;
 pub const H: i32 = 640;
@@ -39,7 +41,11 @@ pub fn hit(mini: bool, x: i32, y: i32) -> usize {
             crate::tools_view::SENSOR_TAB,
             crate::tools_view::MEMORY_TAB,
         ][(x - 255) as usize / 98],
-        (765..=863, 12..=60) => SIZE,
+        (747..=811, 12..=60) => crate::tools_view::DOCK,
+        (812..=882, 12..=60) => SIZE,
+        (451..=551, 581..=626) => READ_SOURCES,
+        (554..=626, 581..=626) => SCREENSHOT,
+        (630..=706, 581..=626) => crate::tools_view::TRAY_HIDE,
         (895..=938, 5..=62) => MIN,
         (939..=993, 5..=62) => CLOSE,
         (16..=217, 519..=571) => RATE,
@@ -181,7 +187,7 @@ fn bound(i: usize, peak: f64) -> f64 {
 fn clock(t: &windows_sys::Win32::Foundation::SYSTEMTIME) -> String {
     format!("{:02}:{:02}:{:02}", t.wHour, t.wMinute, t.wSecond)
 }
-fn tint(a: u32, b: u32, t: f32) -> u32 {
+pub(crate) fn tint(a: u32, b: u32, t: f32) -> u32 {
     let channel = |n: u32| {
         let x = ((a >> n) & 255) as f32;
         let y = ((b >> n) & 255) as f32;
@@ -190,7 +196,7 @@ fn tint(a: u32, b: u32, t: f32) -> u32 {
     channel(0) | channel(8) | channel(16)
 }
 impl App {
-    fn heat(&self, id: usize) -> f32 {
+    pub(crate) fn heat(&self, id: usize) -> f32 {
         if self.animate {
             self.feedback.heat(id)
         } else {
@@ -309,6 +315,12 @@ impl App {
                 &compact(i, s.value(i)),
                 0,
             );
+        }
+        for (id, x, colour) in [(SIZE, 299., 0xe2f2ec), (CLOSE, 326., 0xffe6df)] {
+            let heat = self.heat(id);
+            if heat > 0. {
+                c.rect(x, 19., 26., 30., 8., tint(WHITE, colour, heat));
+            }
         }
         c.center(
             300.,
@@ -506,24 +518,7 @@ impl App {
             c.logo(25., 22., 46.);
         }
         c.text(89., 34., 142., 22., true, INK, "StillMeter", 0);
-        let sub = if self.animation_hint {
-            match self.animation {
-                Some(true) => "动画 · 始终开启",
-                Some(false) => "动画 · 已关闭",
-                None if self.animate => "跟随系统 · 开",
-                None => "跟随系统 · 关",
-            }
-        } else {
-            "性能监视器"
-        };
-        c.label(
-            90.,
-            60.,
-            136.,
-            12.,
-            if self.animation_hint { BLUE } else { MUTE },
-            sub,
-        );
+        c.label(90., 60., 136., 12., MUTE, "性能监视器");
         c.rect(23., 88., 186., 1., 0., 0xdce5e7);
         self.rail(c, area, &s);
         c.rect(23., 514., 186., 1., 0., 0xdce5e7);
@@ -566,7 +561,14 @@ impl App {
         );
         self.tabs(c, area);
         c.rect(260., 70., 708., 1., 0., LINE);
-        for (id, x, w) in [(SIZE, 765., 98.), (MIN, 895., 42.), (CLOSE, 943., 43.)] {
+        c.rect(747., 16., 135., 38., 11., 0xeff4f4);
+        c.rect(811., 24., 1., 22., 0., 0xd7e2e1);
+        for (id, x, w) in [
+            (crate::tools_view::DOCK, 747., 64.),
+            (SIZE, 813., 69.),
+            (MIN, 895., 42.),
+            (CLOSE, 943., 43.),
+        ] {
             let heat = self.heat(id);
             if heat > 0. {
                 c.rect(
@@ -575,15 +577,29 @@ impl App {
                     w,
                     38.,
                     9.,
-                    tint(BG, if id == CLOSE { 0xffe6df } else { 0xe6eeea }, heat),
+                    tint(
+                        if x < 884. { 0xeff4f4 } else { BG },
+                        if id == CLOSE { 0xffe6df } else { 0xdcece8 },
+                        heat,
+                    ),
                 );
             }
         }
-        c.rect(776., 28., 19., 15., 4., MUTE);
-        c.rect(777.5, 29.5, 16., 12., 2.5, BG);
-        c.rect(785., 35., 8., 6., 1., MUTE);
-        c.label(805., 35., 57., 14., INK, "迷你窗");
-        c.rect(879., 25., 1., 20., 0., LINE);
+        for (id, x, title) in [
+            (crate::tools_view::DOCK, 753., "侧窗"),
+            (SIZE, 819., "迷你"),
+        ] {
+            let col = tint(MUTE, BLUE, self.heat(id));
+            c.rect(x, 28., 18., 15., 3., col);
+            c.rect(x + 1.5, 29.5, 15., 12., 1.8, BG);
+            if id == SIZE {
+                c.rect(x + 8., 35., 8., 6., 1., col);
+            } else {
+                c.rect(x + 11., 29., 5.5, 13., 1., col);
+            }
+            c.label(x + 24., 35., 37., 13.5, INK, title);
+        }
+        c.rect(887., 25., 1., 20., 0., LINE);
         c.line(910., 35., 922., 35., 1.5, INK);
         for d in [-1., 1.] {
             c.line(964. - 5. * d, 30., 964. + 5. * d, 40., 1.5, INK);
@@ -608,14 +624,60 @@ impl App {
                 "监控中"
             },
         );
-        c.label(
-            362.,
-            604.,
-            320.,
-            13.,
-            MUTE,
-            &format!("{}     /     {} 条记录", clock(&s.time), self.data.len()),
-        );
+        if let Some(msg) = self.status_hint {
+            c.label(354., 604., 96., 13., BLUE, msg);
+        } else {
+            c.label(354., 594., 96., 12., MUTE, &clock(&s.time));
+            c.label(
+                354.,
+                613.,
+                96.,
+                12.,
+                MUTE,
+                &format!("{} 条记录", self.data.len()),
+            );
+        }
+        for (id, x, w) in [
+            (READ_SOURCES, 451., 100.),
+            (SCREENSHOT, 554., 72.),
+            (crate::tools_view::TRAY_HIDE, 630., 76.),
+        ] {
+            let bg = tint(BG, 0xe2efeb, self.heat(id));
+            c.rect(x, 584., w, 40., 10., bg);
+            let col = tint(MUTE, BLUE, self.heat(id));
+            let l = x + 11.;
+            match id {
+                SCREENSHOT => {
+                    c.label(l + 23., 604., 38., 14., INK, "截图");
+                    c.rect(l, 598., 18., 13., 3., col);
+                    c.rect(l + 1.5, 599.5, 15., 10., 1.5, bg);
+                    c.rect(l + 5., 595.5, 8., 3., 1., col);
+                    c.ring(l + 9., 604.5, 3., 1.4, col);
+                }
+                crate::tools_view::TRAY_HIDE => {
+                    c.plot(
+                        &[(l, 605.), (l, 610.), (l + 16., 610.), (l + 16., 605.)],
+                        1.5,
+                        col,
+                        None,
+                    );
+                    c.line(l + 8., 596., l + 8., 605., 1.5, col);
+                    c.plot(
+                        &[(l + 4., 602.), (l + 8., 606.), (l + 12., 602.)],
+                        1.5,
+                        col,
+                        None,
+                    );
+                    c.label(l + 23., 604., 38., 14., INK, "托盘");
+                }
+                _ => {
+                    c.ring(l + 8., 604., 7.6, 1.5, col);
+                    c.dot(l + 8., 600.5, 1.1, col);
+                    c.line(l + 8., 604., l + 8., 608., 1.6, col);
+                    c.label(l + 22., 604., 62., 14., INK, "读数来源");
+                }
+            }
+        }
         let down = self.feedback.down(PAUSE);
         let heat = self.heat(PAUSE);
         if heat + down > 0. {
@@ -708,6 +770,12 @@ impl App {
         };
         let info = match i {
             1 => format!("{info}    ·    {}", self.ram.rate()),
+            4 if self.monitor.enabled() && !s.gpu_enabled => {
+                "等待显卡驱动或 Windows GPU 计数器，若持续无读数请检查驱动".into()
+            }
+            4 if self.monitor.enabled() && s.gpu_windows => {
+                "Windows GPU 引擎  ·  所有适配器中最繁忙的引擎  ·  温度和显存不可用".into()
+            }
             4 if self.monitor.enabled() => format!(
                 "{info}    ·    核心 {}    ·    显存 {}",
                 crate::tools_view::mhz(s.gpu_mhz),
@@ -720,14 +788,14 @@ impl App {
         if i == 4 && !self.monitor.enabled() {
             c.rect(273., 202., 686., 315., 20., 0xe8f1eb);
             identity::mark(c, 320., 261., 1.5, BLUE);
-            c.text(320., 324., 520., 23., true, INK, "按需监控 NVIDIA 显卡", 0);
+            c.text(320., 324., 520., 23., true, INK, "按需监控显卡", 0);
             c.label(
                 320.,
                 364.,
                 610.,
                 15.,
                 MUTE,
-                "通过驱动读取利用率、温度和显存。开启后可能唤醒独显，增加功耗。",
+                "优先使用 NVIDIA 驱动，其他显卡使用 Windows GPU 引擎。可能唤醒独显。",
             );
             c.rect(
                 320.,
@@ -1114,7 +1182,7 @@ impl App {
             identity::welcome(c, p, self.hover);
         }
         if let Some(ref d) = self.dialog {
-            d.draw(c, self.hover, self.animation, self.animate, &self.updates);
+            d.draw(c, self);
         }
     }
 }

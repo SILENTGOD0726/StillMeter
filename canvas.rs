@@ -22,6 +22,8 @@ pub struct Canvas {
     h: HDC,
     pub g: *mut GpGraphics,
     pub s: f32,
+    sx: f32,
+    sy: f32,
 }
 pub const INK: u32 = 0x192d35;
 pub const MUTE: u32 = 0x5b6b76;
@@ -35,7 +37,23 @@ impl Canvas {
         GdipCreateFromHDC(h, &mut g);
         GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
         SetBkMode(h, TRANSPARENT as i32);
-        Self { h, g, s }
+        Self {
+            h,
+            g,
+            s,
+            sx: s,
+            sy: s,
+        }
+    }
+    pub unsafe fn layout(h: HDC, app: &crate::App) -> Self {
+        let (sx, sy) = app.axes();
+        let mut c = Self::new(h, sx.min(sy));
+        c.sx = sx;
+        c.sy = sy;
+        if (sx - sy).abs() > 0.0001 {
+            GdipScaleWorldTransform(c.g, sx / c.s, sy / c.s, MatrixOrderAppend);
+        }
+        c
     }
     fn p(&self, x: f32, y: f32) -> PointF {
         PointF {
@@ -185,10 +203,10 @@ impl Canvas {
             SetTextColor(self.h, c.swap_bytes() >> 8);
             let chars: Vec<_> = t.encode_utf16().chain([0]).collect();
             let mut bounds = RECT {
-                left: (x * s).round() as i32,
-                right: ((x + w) * s).round() as i32,
-                top: ((y - sz) * s).round() as i32,
-                bottom: ((y + sz) * s).round() as i32,
+                left: (x * self.sx).round() as i32,
+                right: ((x + w) * self.sx).round() as i32,
+                top: ((y - sz) * self.sy).round() as i32,
+                bottom: ((y + sz) * self.sy).round() as i32,
             };
             let mut size = std::mem::zeroed();
             GetTextExtentPoint32W(self.h, chars.as_ptr(), (chars.len() - 1) as i32, &mut size);
@@ -200,7 +218,7 @@ impl Canvas {
                 DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER | DT_END_ELLIPSIS | align,
             );
             SelectObject(self.h, prev);
-            size.cx as f32 / s
+            size.cx as f32 / self.sx
         }
     }
     pub fn label(&self, x: f32, y: f32, w: f32, size: f32, c: u32, t: &str) {
@@ -233,10 +251,10 @@ impl Canvas {
             let s = self.s;
             IntersectClipRect(
                 self.h,
-                (x * s) as i32,
-                (y * s) as i32,
-                ((x + w) * s) as i32,
-                ((y + h) * s) as i32,
+                (x * self.sx) as i32,
+                (y * self.sy) as i32,
+                ((x + w) * self.sx) as i32,
+                ((y + h) * self.sy) as i32,
             );
             GdipSetClipRect(self.g, x * s, y * s, w * s, h * s, CombineModeReplace);
         }
@@ -279,8 +297,8 @@ impl Canvas {
             );
             DrawIconEx(
                 self.h,
-                (x * self.s) as i32,
-                (y * self.s) as i32,
+                (x * self.sx) as i32,
+                (y * self.sy) as i32,
                 icon,
                 px,
                 px,

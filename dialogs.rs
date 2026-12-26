@@ -32,14 +32,9 @@ impl Dialog {
             _ => 71,
         }
     }
-    pub fn draw(
-        &self,
-        c: &Canvas,
-        hover: usize,
-        animation: Option<bool>,
-        enabled: bool,
-        updates: &crate::updates::Checker,
-    ) {
+    pub fn draw(&self, c: &Canvas, app: &crate::App) {
+        let (hover, animation, enabled, updates) =
+            (app.hover, app.animation, app.animate, &app.updates);
         c.shade();
         if matches!(self, Self::About) {
             c.rect(258., 68., 484., 504., 21., WHITE);
@@ -63,10 +58,16 @@ impl Dialog {
                 if available { BLUE } else { INK },
                 &updates.status(),
             );
-            let check = if available {
-                "下载更新包"
+            let check = if updates.ready.is_some() {
+                "退出并安装"
+            } else if updates.downloading() {
+                "正在下载…"
             } else if updates.checking() {
                 "检查中…"
+            } else if available && updates.problem.is_some() {
+                "重新下载"
+            } else if available {
+                "下载更新包"
             } else if updates.failed {
                 "重新检查"
             } else {
@@ -87,6 +88,13 @@ impl Dialog {
                 c.rect(x, y, 193., 44., 11., bg);
                 c.center(x, y + 22., 193., 14., fg, title);
             }
+            if updates.downloading() {
+                c.rect(300., 274., 400., 3., 1.5, LINE);
+                let width = 4. * updates.progress as f32;
+                if width > 0. {
+                    c.rect(300., 274., width, 3., 1.5, BLUE);
+                }
+            }
             let label = match animation {
                 Some(true) => "始终开启",
                 Some(false) => "关闭",
@@ -105,7 +113,7 @@ impl Dialog {
                         "关闭"
                     },
                 ),
-                (76, 362., "界面动画   F8", label),
+                (76, 362., "界面动画", label),
             ] {
                 if hover == id {
                     c.rect(300., y - 24., 400., 48., 11., 0xe2eee9);
@@ -120,7 +128,7 @@ impl Dialog {
                 444.,
                 13.,
                 MUTE,
-                "仅检查公开版本，下载后由你确认安装。",
+                "下载后校验 SHA-256，经你确认后启动安装向导。",
             );
             c.center(278., 536., 444., 12., MUTE, "按 Esc 或点击外部返回");
             return;

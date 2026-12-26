@@ -39,10 +39,10 @@ impl Prefs {
             extent: (
                 num("drawer_width")
                     .unwrap_or(crate::view::W)
-                    .clamp(crate::view::DRAWER_W, crate::view::W) as f32,
+                    .clamp(crate::view::DRAWER_W, 16384) as f32,
                 num("drawer_height")
                     .unwrap_or(crate::view::H)
-                    .clamp(crate::view::DRAWER_H, crate::view::H) as f32,
+                    .clamp(crate::view::DRAWER_H, 16384) as f32,
             ),
             auto_update: value("check_updates") != Some("false"),
             animation: value("animation").and_then(|v| v.parse().ok()),
@@ -130,6 +130,10 @@ fn corrupt_settings() {
     assert_eq!(p.ms, 250);
     assert_eq!(p.zoom, 0.85);
     assert_eq!((p.selected, p.range), (0, 2));
+    assert_eq!(
+        Prefs::parse("drawer_width=1350\ndrawer_height=720").extent,
+        (1350., 720.)
+    );
     let defaults = Prefs::parse("");
     assert_eq!(defaults.animation, None);
     assert!(defaults.auto_update);

@@ -41,6 +41,7 @@ pub struct Closed {
     pub path: PathBuf,
 }
 pub struct Panel {
+    job: Option<crate::workers::Job<(Instant, Option<Vec<Row>>)>>,
     rows: Vec<Row>,
     last: Instant,
     pub sort: usize,
@@ -141,8 +142,20 @@ fn snapshot() -> Option<Vec<Row>> {
     }
 }
 impl Panel {
+    #[cfg(test)]
     pub fn new(sort: usize) -> Self {
-        let mut p = Self {
+        let mut p = Self::empty(sort);
+        p.refresh();
+        p
+    }
+    pub fn open(hwnd: HWND, sort: usize) -> Self {
+        let mut p = Self::empty(sort);
+        p.request(hwnd);
+        p
+    }
+    fn empty(sort: usize) -> Self {
+        Self {
+            job: None,
             rows: Vec::new(),
             last: Instant::now(),
             sort,
@@ -151,9 +164,7 @@ impl Panel {
             closed: false,
             apps: false,
             error: false,
-        };
-        p.refresh();
-        p
+        }
     }
     pub fn selected(&self) -> Option<&Row> {
         let key = self.selection?;
@@ -165,14 +176,33 @@ impl Panel {
     pub fn find_pid(&self, pid: u32) -> Option<&Row> {
         self.rows.iter().find(|r| r.pid == pid)
     }
+    pub fn request(&mut self, hwnd: HWND) {
+        if self.job.is_none() {
+            self.job = crate::workers::Job::start(hwnd, crate::workers::PROCESSES, || {
+                let rows = snapshot();
+                (Instant::now(), rows)
+            });
+            self.error = self.job.is_none();
+        }
+    }
+    pub fn receive(&mut self, paused: bool) {
+        if let Some((now, rows)) = crate::workers::Job::take(&mut self.job) {
+            if !paused && !self.closed && !self.scroll.dragging() {
+                self.apply(now, rows);
+            }
+        }
+    }
+    #[cfg(test)]
     pub fn refresh(&mut self) {
-        let Some(mut rows) = snapshot() else {
+        self.apply(Instant::now(), snapshot());
+    }
+    fn apply(&mut self, now: Instant, rows: Option<Vec<Row>>) {
+        let Some(mut rows) = rows else {
             self.error = true;
             self.rows.clear();
             return;
         };
         self.error = false;
-        let now = Instant::now();
         let dt = now.duration_since(self.last).as_secs_f64().max(0.001);
         let cores = unsafe { GetActiveProcessorCount(0xffff) }.max(1) as f64;
         let old: HashMap<_, _> = self.rows.iter().map(|r| ((r.pid, r.born), r)).collect();

@@ -1,4 +1,4 @@
-//! F12 saves the app's current render using the same draw path as WM_PAINT.
+//! Save the app's current render using the same draw path as WM_PAINT.
 use super::*;
 use windows_sys::{core::GUID, Win32::Graphics::GdiPlus::*};
 pub fn save(a: &App) -> std::io::Result<()> {
@@ -20,7 +20,7 @@ pub fn save(a: &App) -> std::io::Result<()> {
         let bmp = CreateCompatibleBitmap(dc, w, h);
         let old = SelectObject(mem, bmp);
         {
-            let c = canvas::Canvas::new(mem, a.scale);
+            let c = canvas::Canvas::layout(mem, a);
             a.draw(&c);
         }
         SelectObject(mem, old);

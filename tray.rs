@@ -6,6 +6,12 @@ use windows_sys::Win32::UI::Shell::{
 };
 
 pub const CALLBACK: u32 = WM_APP + 17;
+
+// A paused tray window has no periodic samples to repair its icon after Explorer restarts.
+pub unsafe fn taskbar_created() -> u32 {
+    static MESSAGE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *MESSAGE.get_or_init(|| RegisterWindowMessageW(w!("TaskbarCreated")))
+}
 #[derive(Default)]
 pub struct Tray {
     pub active: bool,
@@ -145,7 +151,11 @@ pub unsafe fn hide(hwnd: HWND) {
         a.cleaner.observe_pages(false);
     });
     if publish(hwnd, true) {
-        ShowWindow(hwnd, SW_HIDE);
+        if app(|a| a.animate) && IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 {
+            window_fx::start(hwnd, window_fx::Kind::Hide);
+        } else {
+            ShowWindow(hwnd, SW_HIDE);
+        }
     } else {
         notify(hwnd, "Windows 通知区域不可用，窗口已保留。", true);
     }
@@ -155,8 +165,16 @@ pub unsafe fn remove(hwnd: HWND) {
         Shell_NotifyIconW(NIM_DELETE, &data(hwnd));
     }
 }
-unsafe fn restore(hwnd: HWND) {
+pub unsafe fn restore(hwnd: HWND) {
+    if app(|a| a.window_fx.is_some_and(|f| f.kind == window_fx::Kind::Hide)) {
+        window_fx::advance(hwnd, true);
+    }
+    let was_hidden = IsWindowVisible(hwnd) == 0;
     remove(hwnd);
+    if was_hidden {
+        refit(hwnd);
+        window_fx::start(hwnd, window_fx::Kind::Open);
+    }
     ShowWindow(hwnd, SW_RESTORE);
     SetForegroundWindow(hwnd);
     update_tool_timer(hwnd);

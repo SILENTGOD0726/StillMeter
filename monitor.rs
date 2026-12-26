@@ -30,7 +30,9 @@ pub struct Sample {
     pub period_ms: u32,
     expired: bool,
     warming: bool,
-    gpu_enabled: bool,
+    pub gpu_enabled: bool,
+    gpu_requested: bool,
+    pub gpu_windows: bool,
     network_status: Status,
     disk_status: Status,
     pub cpu: f64,
@@ -173,8 +175,15 @@ impl Sample {
                 "B/s",
                 self.network_status,
             ),
+            4 if self.gpu_enabled && self.gpu_windows => (
+                percentage(self.gpu),
+                "Windows GPU Engine",
+                "%",
+                Status::Unsupported,
+            ),
             4 if self.gpu_enabled => (percentage(self.gpu), "NVIDIA NVML", "%", Status::Error),
-            4 => (f64::NAN, "NVIDIA NVML", "%", Status::Disabled),
+            4 if self.gpu_requested => (f64::NAN, "Windows GPU Engine", "%", Status::Unsupported),
+            4 => (f64::NAN, "GPU", "%", Status::Disabled),
             _ => (f64::NAN, "unknown", "", Status::Unsupported),
         };
         let expired = self.expired && i < 5 && !(i == 4 && !self.gpu_enabled);
@@ -241,7 +250,7 @@ impl Sample {
                 r.status.reason()
             ));
         }
-        msg.push_str(&format!("\nCPU 负载与相对性能 · Windows PDH · {} 个逻辑处理器\n可选频率与温度 · MSI Afterburner · {}\n\n磁盘和网络显示双向合计。缺失值留空，实测零保留。\nGPU 监控可能唤醒独显。按 T 查看可选传感器。", self.native.rows.len(), self.channels.as_ref().map_or_else(|e|*e, |_|"已接收")));
+        msg.push_str(&format!("\nCPU 负载与相对性能 · Windows PDH · {} 个逻辑处理器\n可选频率与温度 · MSI Afterburner · {}\n\n磁盘和网络显示双向合计。缺失值留空，实测零保留。\nGPU 监控可能唤醒独显。在传感器页查看可选读数。", self.native.rows.len(), self.channels.as_ref().map_or_else(|e|*e, |_|"已接收")));
         msg
     }
 }
@@ -271,6 +280,10 @@ pub fn csv(h: &History, mut out: impl Write) -> io::Result<()> {
             out,
             ",win_cpu_{group}_{index}_load_pct,win_cpu_{group}_{index}_performance_pct"
         )?;
+    }
+    out.write_all(b",gpu_source")?;
+    for (g, n) in &ids {
+        write!(out, ",win_cpu_{g}_{n}_reported_mhz")?;
     }
     out.write_all(b"\r\n")?;
     for s in h {
@@ -364,6 +377,26 @@ pub fn csv(h: &History, mut out: impl Write) -> io::Result<()> {
                 if let Some(v) = v {
                     write!(out, "{v:.3}")?;
                 }
+            }
+        }
+        write!(
+            out,
+            ",{}",
+            if !s.gpu_enabled && s.gpu_requested {
+                "unavailable"
+            } else if !s.gpu_enabled {
+                "off"
+            } else if s.gpu_windows {
+                "wddm"
+            } else {
+                "nvml"
+            }
+        )?;
+        let mut rows = s.native.rows.iter().peekable();
+        for key in &ids {
+            out.write_all(b",")?;
+            if let Some(v) = rows.next_if(|r| r.id == *key).and_then(|r| r.reported_mhz) {
+                write!(out, "{v:.0}")?;
             }
         }
         out.write_all(b"\r\n")?;
@@ -644,8 +677,10 @@ pub struct Monitor {
     net: Option<Vec<Link>>,
     counters: Counters,
     native: crate::windows_cpu::Source,
+    pub background: Option<crate::workers::Sampler>,
     gpu_requested: bool,
     gpu: Option<Gpu>,
+    win_gpu: Option<crate::windows_cpu::GpuCounters>,
 }
 impl Monitor {
     pub fn new() -> Self {
@@ -657,23 +692,42 @@ impl Monitor {
             net: links(),
             last: Instant::now(),
             native: crate::windows_cpu::Source::new(),
+            background: None,
             gpu_requested: false,
             gpu: None,
+            win_gpu: None,
         }
     }
     pub fn enabled(&self) -> bool {
-        self.gpu.is_some()
+        if self.background.is_some() {
+            return self.gpu_requested;
+        }
+        self.gpu.is_some() || self.win_gpu.is_some()
     }
     pub fn gpu_requested(&self) -> bool {
         self.gpu_requested
     }
     pub fn toggle_gpu(&mut self) -> bool {
-        self.gpu_requested = !self.enabled();
-        if self.enabled() {
+        self.set_gpu(!self.enabled())
+    }
+    pub fn set_gpu(&mut self, requested: bool) -> bool {
+        self.gpu_requested = requested;
+        if let Some(worker) = &mut self.background {
+            worker.reset();
+            return true;
+        }
+        if !requested {
             self.gpu = None;
+            self.win_gpu = None;
             true
         } else {
+            if self.enabled() {
+                return true;
+            }
             self.gpu = Gpu::open();
+            if self.gpu.is_none() {
+                self.win_gpu = crate::windows_cpu::GpuCounters::open();
+            }
             self.enabled()
         }
     }
@@ -697,7 +751,8 @@ impl Monitor {
             s.native = Default::default();
         }
         if !self.enabled() || s.expired {
-            s.gpu_enabled = self.enabled();
+            s.gpu_enabled &= self.enabled();
+            s.gpu_requested = self.gpu_requested;
             s.gpu = f64::NAN;
             s.temp = f64::NAN;
             s.gpu_mhz = f64::NAN;
@@ -738,11 +793,28 @@ impl Monitor {
         self.channels.is_some()
     }
     pub fn reset(&mut self) {
+        if let Some(worker) = &mut self.background {
+            worker.reset();
+            return;
+        }
         self.primed = false;
         self.cpu = cpu_times();
         self.net = links();
         self.counters.get();
         self.last = Instant::now();
+    }
+    pub fn request(&mut self, hwnd: HWND, period: u32) {
+        if let Some(w) = &mut self.background {
+            w.request(hwnd, period, self.gpu_requested);
+        }
+    }
+    pub fn receive(&mut self) -> Option<Sample> {
+        let mut frame = self.background.as_mut()?.take()?;
+        if let Some(source) = &self.channels {
+            frame.channels = source.latest();
+            frame.cpu_mhz = frame.channels.as_ref().map_or(f64::NAN, |r| r.max_clock());
+        }
+        Some(frame)
     }
     pub fn sample(&mut self) -> Sample {
         self.sample_at(1000)
@@ -793,8 +865,11 @@ impl Monitor {
             .as_ref()
             .map_or(Err("CPU 通道未开启"), |c| c.latest());
         let cpu_mhz = channels.as_ref().map_or(f64::NAN, |r| r.max_clock());
-        let [gpu, temp, vram, gpu_mhz, gpu_mem_mhz, gpu_watts, fan_pct, vram_total] =
+        let [mut gpu, temp, vram, gpu_mhz, gpu_mem_mhz, gpu_watts, fan_pct, vram_total] =
             self.gpu.as_ref().map(Gpu::read).unwrap_or([f64::NAN; 8]);
+        if let Some(w) = &mut self.win_gpu {
+            gpu = w.load();
+        }
         unsafe {
             let mut mem: MEMORYSTATUSEX = zeroed();
             mem.dwLength = std::mem::size_of_val(&mem) as u32;
@@ -818,6 +893,8 @@ impl Monitor {
                 expired: false,
                 warming,
                 gpu_enabled: self.enabled(),
+                gpu_requested: self.gpu_requested,
+                gpu_windows: self.win_gpu.is_some(),
                 network_status,
                 disk_status,
                 time,
@@ -1009,12 +1086,14 @@ mod tests {
         first.native.rows = vec![Row {
             id: (1, 0),
             load: Some(0.),
+            reported_mhz: Some(2300.),
             performance: Some(157.),
         }]
         .into();
         next.native.rows = vec![Row {
             id: (0, 2),
             load: Some(9.),
+            reported_mhz: None,
             performance: None,
         }]
         .into();

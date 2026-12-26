@@ -35,3 +35,8 @@ CSV 在 mahm_status 之后追加字段，保留 v2 旧列和顺序。每帧采�
 - win_cpu_G_N_performance_pct 取自同一实例的 % Processor Performance。100% 对应标称性能，允许超过 100%。汇总页对可用值求算术平均，不据此换算 MHz。
 - win_zone_max_C 为 Thermal Zone Information 各可用热区的最高温度。High Precision Temperature 的原始值除以 10 后减 273.15，结果单位为 °C。热区归属由设备固件决定，不能据此认定 CPU 温度。
 - Windows 计数器与可选的 MAHM 和 LHM 独立。原有频率、功耗和 CPU 温度列仍只记录对应的硬件来源。独立 CPU 硬件传感器仍为正式发布条件。
+
+## 3.0.2 预览版新增数据
+
+CSV 在末尾追加 `gpu_source`（nvml、wddm、unavailable 或 off）和每个逻辑处理器的 `win_cpu_G_N_reported_mhz`。Windows 报告频率在某些机器上恒定，只作参考，不能补入实测频率或核心温度字段。
+NVML 不可用时，WDDM 按适配器、物理设备、引擎编号汇总各进程负载，选最繁忙的引擎。缺少计数器时留空。该模式不推算温度、显存、频率和功耗。
