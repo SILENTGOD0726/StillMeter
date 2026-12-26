@@ -3,6 +3,7 @@ mod canvas;
 mod capture;
 mod cpu_channels;
 mod dialogs;
+mod frames;
 mod hardware;
 mod http;
 mod identity;
@@ -58,6 +59,7 @@ use windows_sys::{
 };
 
 struct App {
+    frames: frames::Meter,
     updates: updates::Checker,
     cleaner: memory_tools::Cleaner,
     tray: tray::Tray,
@@ -169,6 +171,7 @@ impl App {
                 window_fx: None,
                 ephemeral: false,
                 warned: false,
+                frames: Default::default(),
                 monitor,
                 data,
                 pin: None,
@@ -338,6 +341,13 @@ impl App {
                     NONE
                 };
             }
+            if self.pin.is_some()
+                && (self.selected != 4 || self.monitor.enabled())
+                && (602..=755).contains(&x)
+                && (530..=565).contains(&y)
+            {
+                return AT_TIME;
+            }
             if self.pin.is_some() && (596..=725).contains(&x) && (97..=141).contains(&y) {
                 return LIVE;
             }
@@ -362,11 +372,15 @@ impl App {
             }
         }
         if !self.mini
-            && self.status_hint.is_some()
+            && (self.status_hint.is_some() || self.frames.active())
             && (350..=449).contains(&x)
             && (581..=626).contains(&y)
         {
-            return OPEN_SHOTS;
+            return if self.status_hint.is_some() {
+                OPEN_SHOTS
+            } else {
+                FRAME_VIEW
+            };
         }
         hit(self.mini, x, y)
     }
@@ -409,13 +423,15 @@ impl App {
     }
     fn overlay_bounds(&self) -> Option<[i32; 4]> {
         if let Some(ref d) = self.dialog {
-            Some(if matches!(d, Dialog::Sources) {
-                [154, 66, 692, 508]
-            } else if matches!(d, Dialog::About) {
-                [256, 66, 488, 508]
-            } else {
-                [279, 208, 442, 232]
-            })
+            Some(
+                if matches!(d, Dialog::Breakdown(_) | Dialog::Frames | Dialog::Sources) {
+                    [154, 66, 692, 508]
+                } else if matches!(d, Dialog::About) {
+                    [256, 66, 488, 508]
+                } else {
+                    [279, 208, 442, 232]
+                },
+            )
         } else if self.settings.is_some() {
             Some([309, 174, 382, 292])
         } else if self.welcome.is_some() {
@@ -1113,6 +1129,51 @@ unsafe fn action(hwnd: HWND, id: usize) {
         .then(|| a.route())
     });
     match id {
+        FRAME_VIEW => app(|a| {
+            a.frames
+                .sync_target(a.panel.as_ref().and_then(|p| p.selected()));
+            a.dialog = Some(Dialog::Frames)
+        }),
+        FRAME_TOGGLE => app(|a| {
+            if a.frames.active() {
+                a.frames.stop();
+            } else if let Some(row) = a.panel.as_ref().and_then(|p| p.selected()) {
+                if SetTimer(hwnd, 21, 500, None) == 0 {
+                    a.frames = Default::default();
+                    a.frames.name = row.name.clone();
+                    a.frames.identity = (row.pid, row.born);
+                    a.frames.status = "无法启动测量计时器，仍可回看整机负载。";
+                } else {
+                    a.frames.start(row);
+                    if !a.frames.active() {
+                        KillTimer(hwnd, 21);
+                    }
+                }
+            }
+        }),
+        FRAME_PEAK => {
+            program_action(hwnd, 31);
+            app(|a| {
+                a.dialog = None;
+                a.pin = None;
+                a.selected = 0;
+                a.peak();
+            });
+        }
+        AT_TIME => app(|a| {
+            if a.review_sample().is_some() {
+                a.dialog = Some(Dialog::Breakdown(if a.selected <= 2 {
+                    a.selected
+                } else {
+                    0
+                }));
+            }
+        }),
+        160..=162 => app(|a| {
+            if let Some(Dialog::Breakdown(ref mut i)) = a.dialog {
+                *i = id - 160;
+            }
+        }),
         READ_SOURCES => app(|a| a.dialog = Some(Dialog::Sources)),
         OPEN_SHOTS => {
             use std::os::windows::ffi::OsStrExt;
@@ -1196,6 +1257,7 @@ unsafe fn action(hwnd: HWND, id: usize) {
         PAUSE => app(|a| {
             a.paused = !a.paused;
             if a.paused {
+                a.frames.stop();
                 KillTimer(hwnd, 1);
             } else {
                 a.monitor.reset();
@@ -1328,7 +1390,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
         workers::PROCESSES => {
             app(|a| {
                 if let Some(panel) = a.panel.as_mut() {
-                    panel.receive(a.paused || a.dialog.is_some());
+                    panel.receive((a.paused || a.dialog.is_some()) && !panel.needs_initial());
                 }
             });
             InvalidateRect(hwnd, null(), 0);
@@ -1431,6 +1493,26 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             return 1;
         }
         WM_TIMER => {
+            if wp == 21 {
+                let (running, display) = app(|a| {
+                    a.frames.poll();
+                    if matches!(a.dialog, Some(Dialog::Frames)) {
+                        a.frames
+                            .sync_target(a.panel.as_ref().and_then(|p| p.selected()));
+                    }
+                    (
+                        a.frames.active(),
+                        matches!(a.dialog, Some(Dialog::Frames)) || a.panel.is_some(),
+                    )
+                });
+                if !running {
+                    KillTimer(hwnd, 21);
+                }
+                if display && IsIconic(hwnd) == 0 && IsWindowVisible(hwnd) != 0 {
+                    InvalidateRect(hwnd, null(), 0);
+                }
+                return 0;
+            }
             if wp == 20 {
                 KillTimer(hwnd, 20);
                 app(|a| a.status_hint = None);
@@ -1543,7 +1625,11 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 }
                 app(|a| {
                     if let Some(p) = a.panel.as_mut() {
-                        if !a.paused && !p.closed && a.dialog.is_none() && !p.scroll.dragging() {
+                        if (!a.paused || p.needs_initial())
+                            && !p.closed
+                            && a.dialog.is_none()
+                            && !p.scroll.dragging()
+                        {
                             p.receive(false);
                             p.request(hwnd);
                         }
@@ -1929,6 +2015,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
         WM_DESTROY => {
             tray::remove(hwnd);
             app(|a| {
+                a.frames.shutdown();
                 a.persist();
                 a.welcome = None;
                 a.portrait = None;

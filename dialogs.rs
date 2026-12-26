@@ -8,13 +8,24 @@ pub enum Dialog {
     Close(Row),
     Reopen(Closed, usize),
     About,
+    Frames,
     Sources,
+    Breakdown(usize),
     MemoryClean(u8),
     Trim(Row),
 }
 impl Dialog {
     pub fn hit(&self, x: i32, y: i32) -> usize {
-        if matches!(self, Self::Sources) {
+        if matches!(self, Self::Frames) {
+            return crate::frames::hit(x, y);
+        }
+        if matches!(self, Self::Breakdown(_))
+            && (190..=807).contains(&x)
+            && (176..=215).contains(&y)
+        {
+            return 160 + (x - 190) as usize / 206;
+        }
+        if matches!(self, Self::Sources | Self::Breakdown(_)) {
             return match (x, y) {
                 (698..=812, 95..=135) => 71,
                 (156..=844, 68..=572) => NONE_ID,
@@ -44,6 +55,136 @@ impl Dialog {
         let (hover, animation, enabled, updates) =
             (app.hover, app.animation, app.animate, &app.updates);
         c.shade();
+        if matches!(self, Self::Frames) {
+            return crate::frames::draw(c, app);
+        }
+        if let Self::Breakdown(metric) = self {
+            c.rect(156., 68., 688., 504., 20., WHITE);
+            c.text(190., 114., 350., 24., true, INK, "当时的程序", 0);
+            c.rect(
+                698.,
+                95.,
+                114.,
+                40.,
+                10.,
+                if hover == 71 { 0xd6eae5 } else { 0xeaf4f1 },
+            );
+            c.center(698., 115., 114., 14., BLUE, "返回曲线");
+            let data = app.ranked();
+            if let Some(s) = app.review_sample() {
+                let t = s.time;
+                let window = data
+                    .map(|d| {
+                        format!(
+                            "    ·    统计区间 {:.2} 秒",
+                            d.end.duration_since(d.start).as_secs_f64()
+                        )
+                    })
+                    .unwrap_or_default();
+                c.label(
+                    190.,
+                    151.,
+                    622.,
+                    13.,
+                    MUTE,
+                    &format!(
+                        "选中 {:02}:{:02}:{:02}.{:03}{window}    ·    当前会话",
+                        t.wHour, t.wMinute, t.wSecond, t.wMilliseconds
+                    ),
+                );
+            }
+            c.rect(190., 176., 618., 39., 11., 0xecf2f2);
+            for (i, title) in ["CPU 占用", "内存工作集", "进程 I/O"].iter().enumerate() {
+                let x = 190. + i as f32 * 206.;
+                if *metric == i {
+                    c.rect(x + 3., 179., 200., 33., 9., WHITE);
+                }
+                c.center(
+                    x,
+                    195.,
+                    206.,
+                    14.,
+                    if *metric == i || hover == 160 + i {
+                        BLUE
+                    } else {
+                        MUTE
+                    },
+                    title,
+                );
+            }
+            if let Some(d) = data.filter(|d| !d.groups[*metric].is_empty()) {
+                let rows = &d.groups[*metric];
+                for (j, (name, value)) in rows.iter().enumerate() {
+                    let y = 249. + j as f32 * 51.;
+                    c.label(194., y, 27., 13., MUTE, &format!("{:02}", j + 1));
+                    c.text(230., y, 246., 15., true, INK, name, 0);
+                    let w = 186. * (value / rows[0].1) as f32;
+                    c.rect(482., y - 3., 186., 6., 3., 0xe8efef);
+                    if w > 0. {
+                        c.rect(
+                            482.,
+                            y - 3.,
+                            w,
+                            6.,
+                            (w / 2.).min(3.),
+                            [0x19786c, 0x7461ab, 0xb66527][*metric],
+                        );
+                    }
+                    let text = match *metric {
+                        0 if *value < 0.05 => "<0.1%".into(),
+                        0 => format!("{value:.1}%"),
+                        1 => format!("{:.1} MiB", value / crate::monitor::MIB),
+                        _ => crate::view::compact(2, *value),
+                    };
+                    c.right(672., y, 135., 15., INK, &text);
+                    c.rect(190., y + 25., 618., 1., 0., LINE);
+                }
+            } else {
+                c.center(
+                    190.,
+                    326.,
+                    618.,
+                    19.,
+                    INK,
+                    if app.pin.is_none() {
+                        "这条历史记录已被覆盖"
+                    } else if data.is_some() {
+                        "此区间没有可比较的活动"
+                    } else {
+                        "此刻没有完整的进程记录"
+                    },
+                );
+                c.center(
+                    190.,
+                    368.,
+                    618.,
+                    14.,
+                    MUTE,
+                    "首条采样、暂停和休眠之间的空白不会用当前进程补齐。",
+                );
+            }
+            c.label(
+                190.,
+                507.,
+                620.,
+                13.,
+                INK,
+                [
+                    "按统计区间内的整机 CPU 占用排序。仅含前后两次都能识别的进程。",
+                    "按区间结束时的常驻内存排序。多个进程的工作集可能包含共享内存。",
+                    "进程 I/O 包括文件、设备等读写，不等同于物理磁盘吞吐量。",
+                ][*metric],
+            );
+            c.label(
+                190.,
+                535.,
+                621.,
+                13.,
+                MUTE,
+                "仅保留各项前五名。历史进程名不会写入 CSV，也不会上传。",
+            );
+            return;
+        }
         if matches!(self, Self::Sources) {
             let live = app.current_sample();
             let pin = app.review_sample();
@@ -128,12 +269,8 @@ impl Dialog {
                 MUTE,
                 "磁盘为读写合计，网络为收发合计。短横线表示缺少读数，零表示实测为零。",
             );
-            let detail = if s.cpu_mhz.is_finite() {
-                "CPU 硬件通道已接入，频率与温度请在「传感器」中按通道查看。"
-            } else {
-                "Windows 可提供 CPU 负载。查看核心温度和实测频率，请在「传感器」接入硬件读数。"
-            };
-            c.label(190., 507., 622., 13., INK, detail);
+            let detail = s.cpu_sources();
+            c.label(190., 507., 622., 13., INK, &detail);
             c.label(
                 190.,
                 535.,

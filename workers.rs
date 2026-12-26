@@ -55,15 +55,18 @@ impl Sampler {
             .spawn(move || {
                 let mut m = Monitor::new();
                 let mut epoch = None;
+                let mut ranking = processes::Tracker::default();
                 while let Ok(r) = requests.recv() {
                     if epoch != Some(r.epoch) {
                         m.reset();
+                        ranking = Default::default();
                         epoch = Some(r.epoch);
                     }
                     if r.gpu != m.gpu_requested() {
                         m.set_gpu(r.gpu);
                     }
-                    let frame = m.sample_at(r.period);
+                    let mut frame = m.sample_at(r.period);
+                    ranking.sample(&mut frame);
                     if results.send((r.epoch, frame)).is_err() {
                         break;
                     }

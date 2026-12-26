@@ -534,19 +534,13 @@ impl App {
         match group {
             0 => vec![
                 ("负载", compact(0, s.value(0))),
-                if s.cpu_mhz.is_finite() {
-                    ("本次最高", ghz(s.cpu_mhz))
+                if s.measured_mhz().is_finite() {
+                    ("本次最高", ghz(s.measured_mhz()))
                 } else {
                     ("最高负载", compact(0, s.native.busiest()))
                 },
-                if let Some(hot) = s
-                    .channels
-                    .as_ref()
-                    .ok()
-                    .map(|r| r.hottest())
-                    .filter(|v| v.is_finite())
-                {
-                    ("最高温度", label_measure(hot, 0, "°C"))
+                if s.measured_core_temp().is_finite() {
+                    ("最高核温", label_measure(s.measured_core_temp(), 1, "°C"))
                 } else {
                     if advanced.cpu_temp.is_finite() {
                         ("封装温度", sensor(advanced.cpu_temp, "°C", 1))
@@ -646,10 +640,25 @@ impl App {
     }
     fn draw_native_cpu(&self, c: &Canvas, s: &Sample) {
         let native = &s.native;
-        let zone = native
-            .hottest_zone
-            .map(|v| format!("    ·    系统热区最高 {v:.1} °C（非核心温度）"))
-            .unwrap_or_else(|| "    ·    系统未提供核心温度".into());
+        let zone =
+            if s.advanced.cpu_core_max_c.is_finite() || s.advanced.cpu_core_max_mhz.is_finite() {
+                let mut detail = String::from("    ·    LibreHardwareMonitor");
+                if s.advanced.cpu_core_max_c.is_finite() {
+                    detail.push_str(&format!("    最高核温 {:.1} °C", s.advanced.cpu_core_max_c));
+                }
+                if s.advanced.cpu_core_max_mhz.is_finite() {
+                    detail.push_str(&format!(
+                        "    最高频率 {}",
+                        ghz(s.advanced.cpu_core_max_mhz)
+                    ));
+                }
+                detail
+            } else {
+                native
+                    .hottest_zone
+                    .map(|v| format!("    ·    系统热区最高 {v:.1} °C（非核心温度）"))
+                    .unwrap_or_else(|| "    ·    系统未提供核心温度".into())
+            };
         c.label(
             273.,
             151.,
@@ -762,7 +771,7 @@ impl App {
             684.,
             12.5,
             MUTE,
-            "横条为负载。Windows 报告的 MHz 可能是标称频率，核心温度需在「传感器」接入硬件读数。",
+            "横条表示负载。Windows 报告的 MHz 可能是标称值，不能用它判断是否降频。",
         );
     }
     fn draw_channels(&self, c: &Canvas) {
@@ -800,7 +809,7 @@ impl App {
             pill(
                 c,
                 [601., 101., 199., 36.],
-                "为什么没有核心温度？",
+                "温度与频率来源",
                 false,
                 self.hover == crate::view::READ_SOURCES,
                 true,
@@ -912,9 +921,9 @@ impl App {
             c,
             [601., 101., 199., 36.],
             if active {
-                "停用硬件读数"
+                "断开 Afterburner"
             } else {
-                "接入硬件读数"
+                "读取 Afterburner"
             },
             active,
             self.hover == CHANNEL_SOURCE,
@@ -922,7 +931,7 @@ impl App {
         );
         let status = self.sensor_source.as_ref().map_or(
             match &self.current_sample().channels {
-                Ok(_) => "Windows 负载与性能  ·  已接入硬件读数  ·  点击处理器查看详情",
+                Ok(_) => "Windows 负载与性能  ·  已接入 Afterburner  ·  点击处理器查看详情",
                 Err(_) if !active => "Windows 计数器  ·  选择处理器可查看各逻辑处理器负载",
                 Err(_) => "Windows 负载与性能  ·  可选硬件读数暂不可用，正在重试",
             },

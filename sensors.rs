@@ -8,6 +8,8 @@ use std::{
 #[derive(Clone, Copy, Debug)]
 pub struct Sensors {
     pub cpu_temp: f64,
+    pub cpu_core_max_c: f64,
+    pub cpu_core_max_mhz: f64,
     pub cpu_volts: f64,
     pub gpu_volts: f64,
     pub ram_read_bps: f64,
@@ -17,6 +19,8 @@ impl Default for Sensors {
     fn default() -> Self {
         Self {
             cpu_temp: f64::NAN,
+            cpu_core_max_c: f64::NAN,
+            cpu_core_max_mhz: f64::NAN,
             cpu_volts: f64::NAN,
             gpu_volts: f64::NAN,
             ram_read_bps: f64::NAN,
@@ -42,6 +46,9 @@ fn measure(node: &Value, kind: &str) -> Option<f64> {
     let mut parts = raw.split_whitespace();
     let v = parts.next()?.replace(',', ".").parse::<f64>().ok()?;
     let unit = parts.next().unwrap_or("");
+    if parts.next().is_some() {
+        return None;
+    }
     let scale = match kind {
         "Throughput" => match unit {
             "" | "B/s" => 1.,
@@ -51,6 +58,12 @@ fn measure(node: &Value, kind: &str) -> Option<f64> {
             _ => return None,
         },
         "Temperature" if unit == "°F" => return Some((v - 32.) * 5. / 9.),
+        "Temperature" if !matches!(unit, "" | "°C" | "C") => return None,
+        "Clock" => match unit {
+            "" | "MHz" => 1.,
+            "GHz" => 1000.,
+            _ => return None,
+        },
         "Voltage" if unit == "mV" => 0.001,
         _ => 1.,
     };
@@ -79,7 +92,26 @@ fn identify(root: &Value) -> Sensors {
         let gpu = id.starts_with("/gpu-nvidia/0/");
         let memory = id.starts_with("/ram/") || id.starts_with("/memory/");
         let sensor = name.to_ascii_lowercase();
+        let numbered_core = sensor
+            .strip_prefix("cpu core #")
+            .or_else(|| sensor.strip_prefix("core #"))
+            .is_some_and(|id| id.parse::<u16>().is_ok_and(|i| i > 0));
         if cpu
+            && numbered_core
+            && kind == "Temperature"
+            && id.contains("/temperature/")
+            && (-50.0..=150.0).contains(&value)
+        {
+            sensors.cpu_core_max_c = sensors.cpu_core_max_c.max(value);
+        } else if cpu
+            && numbered_core
+            && kind == "Clock"
+            && id.contains("/clock/")
+            && (1.0..=15000.0).contains(&value)
+        {
+            sensors.cpu_core_max_mhz = sensors.cpu_core_max_mhz.max(value);
+        } else if cpu
+            && (-50.0..=150.0).contains(&value)
             && kind == "Temperature"
             && matches!(
                 sensor.as_str(),
@@ -182,6 +214,8 @@ impl Source {
                 self.observed = self.started.take();
                 self.status = if [
                     readings.cpu_temp,
+                    readings.cpu_core_max_c,
+                    readings.cpu_core_max_mhz,
                     readings.cpu_volts,
                     readings.gpu_volts,
                     readings.ram_read_bps,
@@ -290,4 +324,31 @@ fn late_local_source_cannot_repopulate_after_resume() {
     tx.send(Ok(data)).unwrap();
     source.poll();
     assert!(source.snapshot().cpu_temp.is_nan());
+}
+
+#[test]
+fn optional_cpu_sources_never_synthesize_missing_metrics() {
+    let s = identify(&serde_json::json!({"Children":[
+        {"SensorId":"/intelcpu/0/temperature/1","Text":"CPU Core #2","Type":"Temperature","Value":"140 °F"},
+        {"SensorId":"/intelcpu/0/temperature/2","Text":"CPU Core #1 Distance to TjMax","Type":"Temperature","RawValue":88.0},
+        {"SensorId":"/intelcpu/0/temperature/3","Text":"CPU Package","Type":"Temperature","RawValue":73.0},
+        {"SensorId":"/intelcpu/0/clock/2","Text":"CPU Core #2","Type":"Clock","RawValue":"3,75 GHz"},
+        {"SensorId":"/intelcpu/0/clock/1","Text":"CPU Core #1","Type":"Clock","RawValue":"4600 Hz"},
+        {"SensorId":"/intelcpu/0/clock/3","Text":"CPU Core #3","Type":"Clock","RawValue":999999},
+        {"SensorId":"/gpu-nvidia/0/temperature/1","Text":"CPU Core #2","Type":"Temperature","RawValue":88.0}
+    ]}));
+    assert_eq!(
+        (s.cpu_core_max_c, s.cpu_core_max_mhz, s.cpu_temp),
+        (60., 3750., 73.)
+    );
+    let a = identify(&serde_json::json!({"Children":[
+        {"SensorId":"/amdcpu/0/clock/0","Text":"Core #1","Type":"Clock","RawValue":4800},
+        {"SensorId":"/amdcpu/0/temperature/1","Text":"Core (Tctl/Tdie)","Type":"Temperature","RawValue":72.0},
+        {"SensorId":"/amdcpu/0/temperature/2","Text":"CPU Core #3","Type":"Temperature","Value":"98 K"}
+    ]}));
+    assert_eq!(a.cpu_core_max_mhz, 4800.);
+    assert!(a.cpu_core_max_c.is_nan());
+    assert_eq!(a.cpu_temp, 72.);
+    let empty = identify(&serde_json::json!({}));
+    assert!(empty.cpu_core_max_c.is_nan() && empty.cpu_core_max_mhz.is_nan());
 }

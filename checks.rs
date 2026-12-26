@@ -112,7 +112,11 @@ fn gpu_readout() {
         s.vram / MIB
     );
     assert!((0.0..=100.).contains(&s.gpu));
-    assert!(s.temp > 0. && s.vram > 0.);
+    if s.gpu_windows {
+        assert!(s.temp.is_nan() && s.vram.is_nan());
+    } else {
+        assert!(s.temp > 0. && s.vram > 0.);
+    }
     assert!(m.toggle_gpu());
     assert!(!m.enabled());
 }
@@ -320,7 +324,9 @@ fn live_tools() {
                 s.vram_total / GIB
             );
             assert!(s.pages_in.is_finite() && s.pages_out.is_finite());
-            if gpu {
+            if gpu && s.gpu_windows {
+                assert!(s.temp.is_nan() && s.gpu_mhz.is_nan());
+            } else if gpu {
                 assert!(s.gpu_mhz > 0. && s.gpu_mem_mhz > 0.);
                 assert!(s.temp.is_finite());
             }
@@ -1018,12 +1024,37 @@ fn direct_controls_window() {
         // Use samples with known timestamps so this exercises real capture, not
         // only the math helper. The drag may continue outside the plot rect.
         app(|a| {
-            let mut row = a.data.pop_front().unwrap();
+            a.data.clear();
+            let mut row = a.monitor.sample();
             let start = row.tick;
             row.total = 100.;
             for i in 0..=60 {
                 row.tick = start + Duration::from_secs(i);
                 row.used = i as f64;
+                row.cpu = if i == 45 {
+                    86.
+                } else if i == 60 {
+                    54.
+                } else {
+                    12.
+                };
+                if i == 60 {
+                    row.top = Some(std::sync::Arc::new(processes::Top {
+                        start: row.tick - Duration::from_secs(1),
+                        end: row.tick,
+                        groups: [
+                            vec![
+                                ("ExampleGame.exe".into(), 32.1),
+                                ("VideoEditor.exe".into(), 10.7),
+                                ("Browser.exe".into(), 5.7),
+                                ("AudioService.exe".into(), 2.4),
+                                ("StillMeter.exe".into(), 0.2),
+                            ],
+                            vec![("ExampleGame.exe".into(), 1024. * MIB)],
+                            vec![],
+                        ],
+                    }));
+                }
                 row.gap = false;
                 a.data.push_back(row.clone());
             }
@@ -1040,6 +1071,20 @@ fn direct_controls_window() {
         assert_ne!(GetCapture(), hwnd);
         click(860, 547);
         assert_eq!(app(|a| a.review_sample().unwrap().used), 60.);
+        click(670, 547);
+        assert!(
+            app(|a| a.dialog.is_some() && a.pin.is_some()),
+            "missing historical applications"
+        );
+        assert!(app(|a| a.ranked().is_some()));
+        click(293, 194);
+        assert!(app(|a| matches!(a.dialog, Some(Dialog::Breakdown(0)))));
+        std::fs::create_dir_all("build/v3").unwrap();
+        app(|a| capture_to(a, "build/v3/process-history-example.png"));
+        click(700, 194);
+        assert!(app(|a| matches!(a.dialog, Some(Dialog::Breakdown(2)))));
+        click(755, 115);
+        assert!(app(|a| a.dialog.is_none() && a.pin.is_some()));
         assert!(app(|a| a.pin.is_some() && a.paused));
         click(500, 604);
         assert!(app(|a| matches!(a.dialog, Some(Dialog::Sources))));
@@ -1049,6 +1094,30 @@ fn direct_controls_window() {
         assert!(app(|a| a.selected == 0 && a.pin.is_some()));
         click(650, 115);
         assert!(app(|a| a.pin.is_none() && a.paused));
+        click(401, 35);
+        for _ in 0..100 {
+            SendMessageW(hwnd, workers::PROCESSES, 0, 0);
+            if app(|a| a.panel.as_ref().is_some_and(|p| p.count() > 0)) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(app(
+            |a| a.paused && a.panel.as_ref().is_some_and(|p| p.count() > 0)
+        ));
+        click(644, 110);
+        assert!(app(|a| matches!(a.dialog, Some(Dialog::Frames))));
+        click(700, 510);
+        assert!(!app(|a| a.frames.active()));
+        app(|a| {
+            a.frames.status = frames::problem(ERROR_ACCESS_DENIED);
+            a.frames.name = "ExampleGame.exe".into();
+        });
+        click(259, 510);
+        assert!(app(|a| a.panel.is_none()
+            && a.dialog.is_none()
+            && a.paused
+            && a.review_sample().is_some_and(|s| s.cpu == 86.)));
         click(595, 35);
         click(420, 195);
         assert!(app(|a| a.cpu_detail));
@@ -1087,4 +1156,99 @@ fn chart_has_direct_review_target() {
     assert_eq!(a.target(pt(875, 547)), PEAK);
     assert_eq!(a.target(pt(899, 522)), NONE);
     assert_eq!(a.target(pt(857, 118)), 6);
+}
+
+#[test]
+#[ignore = "requires qa/dxgi-fixture.rs and local Windows trace permission"]
+fn windows_dxgi_fixture() {
+    unsafe {
+        std::fs::create_dir_all("build/v3").unwrap();
+        let mut token = 0;
+        let mut input: GdiplusStartupInput = zeroed();
+        input.GdiplusVersion = 1;
+        assert_eq!(GdiplusStartup(&mut token, &input, null_mut()), 0);
+        let mut a = App::new();
+        a.scale = 1.;
+        a.ephemeral = true;
+        let mut child = std::process::Command::new("build/dxgi-fixture.exe")
+            .spawn()
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let panel = processes::Panel::new(0);
+        let row = panel.find_pid(child.id()).unwrap();
+        a.frames.start(row);
+        for _ in 0..36 {
+            std::thread::sleep(Duration::from_millis(100));
+            a.frames.poll();
+            if !a.frames.active() {
+                break;
+            }
+        }
+        let count = a.frames.values.len();
+        println!("status {}, intervals {}", a.frames.status, count);
+        a.dialog = Some(Dialog::Frames);
+        capture_to(&a, "build/v3/game.png");
+        assert!(child.wait().unwrap().success());
+        for _ in 0..30 {
+            a.frames.poll();
+            if !a.frames.active() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(!a.frames.active());
+        assert!(count >= 20);
+        assert!(a.frames.status.contains("退出"));
+        assert!(a.frames.values.len() >= count);
+        let mut other = row.clone();
+        other.born += 1;
+        a.frames.sync_target(Some(&other));
+        assert!(a.frames.values.is_empty() && a.frames.name.is_empty());
+        a.frames.start(&other);
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(30));
+            a.frames.poll();
+            if !a.frames.active() {
+                break;
+            }
+        }
+        assert!(!a.frames.active() && a.frames.values.is_empty());
+        a.frames.status = frames::problem(ERROR_ACCESS_DENIED);
+        a.frames.name = "ExampleGame.exe".into();
+        capture_to(&a, "build/v3/game-denied-example.png");
+        drop(a);
+        GdiplusShutdown(token);
+    }
+}
+
+#[test]
+#[ignore = "requires Windows trace permission, uses only this test process"]
+fn windows_no_frame_timeout_and_reconnect() {
+    let panel = processes::Panel::new(0);
+    let row = panel.find_pid(std::process::id()).unwrap();
+    let mut meter = frames::Meter::default();
+    meter.start(row);
+    let before = Instant::now();
+    while meter.active() && before.elapsed() < Duration::from_secs(22) {
+        std::thread::sleep(Duration::from_millis(100));
+        meter.poll();
+    }
+    println!(
+        "No-frame result {:?} in {:?}",
+        meter.status,
+        before.elapsed()
+    );
+    assert!(!meter.active() && meter.values.is_empty() && meter.status.contains("15 秒"));
+    // Same process means the same logger name. A leaked session would reject restart.
+    meter.start(row);
+    let before = Instant::now();
+    while meter.active() && meter.status != "正在测量" && before.elapsed() < Duration::from_secs(5)
+    {
+        std::thread::sleep(Duration::from_millis(50));
+        meter.poll();
+    }
+    assert_eq!(meter.status, "正在测量");
+    meter.stop();
+    meter.shutdown();
+    assert!(!meter.active());
 }

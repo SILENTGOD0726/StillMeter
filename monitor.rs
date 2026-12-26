@@ -24,6 +24,7 @@ pub type History = VecDeque<Sample>;
 #[derive(Clone)]
 pub struct Sample {
     pub time: SYSTEMTIME,
+    pub top: Option<std::sync::Arc<crate::processes::Top>>,
     pub tick: Instant,
     pub gap: bool,
     pub offset_minutes: Option<i32>,
@@ -154,6 +155,48 @@ fn observed_time() -> (SYSTEMTIME, Option<i32>) {
     }
 }
 impl Sample {
+    pub fn measured_mhz(&self) -> f64 {
+        if self.cpu_mhz.is_finite() {
+            self.cpu_mhz
+        } else {
+            self.advanced.cpu_core_max_mhz
+        }
+    }
+    pub fn measured_core_temp(&self) -> f64 {
+        self.channels
+            .as_ref()
+            .ok()
+            .map(|c| c.hottest())
+            .filter(|v| v.is_finite())
+            .unwrap_or(self.advanced.cpu_core_max_c)
+    }
+    pub fn cpu_sources(&self) -> String {
+        let mhz = if self.cpu_mhz.is_finite() {
+            "Afterburner"
+        } else if self.advanced.cpu_core_max_mhz.is_finite() {
+            "LHM"
+        } else {
+            "未提供"
+        };
+        let temp = if self
+            .channels
+            .as_ref()
+            .is_ok_and(|c| c.hottest().is_finite())
+        {
+            "Afterburner"
+        } else if self.advanced.cpu_core_max_c.is_finite() {
+            "LHM"
+        } else {
+            "未提供"
+        };
+        if !self.measured_mhz().is_finite() && !self.measured_core_temp().is_finite() {
+            "此时没有核心温度或实测频率。Windows 报告的频率可能是标称值，系统热区也可能属于主板。"
+                .into()
+        } else {
+            format!("最高核温  ·  {temp}          核心频率  ·  {mhz}")
+        }
+    }
+
     pub fn reading(&self, i: usize) -> Reading {
         let (v, source, unit, missing) = match i {
             0 => (percentage(self.cpu), "GetSystemTimes", "%", Status::Error),
@@ -265,7 +308,7 @@ pub fn csv(h: &History, mut out: impl Write) -> io::Result<()> {
     for (g, n) in &ids {
         write!(out, ",win_cpu_{g}_{n}_reported_mhz")?;
     }
-    out.write_all(b"\r\n")?;
+    out.write_all(b",lhm_cpu_core_max_C,lhm_cpu_core_max_mhz\r\n")?;
     for s in h {
         let t = s.time;
         write!(
@@ -377,6 +420,12 @@ pub fn csv(h: &History, mut out: impl Write) -> io::Result<()> {
             out.write_all(b",")?;
             if let Some(v) = rows.next_if(|r| r.id == *key).and_then(|r| r.reported_mhz) {
                 write!(out, "{v:.0}")?;
+            }
+        }
+        for v in [s.advanced.cpu_core_max_c, s.advanced.cpu_core_max_mhz] {
+            out.write_all(b",")?;
+            if v.is_finite() {
+                write!(out, "{v:.2}")?;
             }
         }
         out.write_all(b"\r\n")?;
@@ -660,6 +709,7 @@ pub struct Monitor {
     pub background: Option<crate::workers::Sampler>,
     gpu_requested: bool,
     gpu: Option<Gpu>,
+    retry_gpu: Option<Instant>,
     win_gpu: Option<crate::windows_cpu::GpuCounters>,
 }
 impl Monitor {
@@ -675,6 +725,7 @@ impl Monitor {
             background: None,
             gpu_requested: false,
             gpu: None,
+            retry_gpu: None,
             win_gpu: None,
         }
     }
@@ -692,6 +743,7 @@ impl Monitor {
     }
     pub fn set_gpu(&mut self, requested: bool) -> bool {
         self.gpu_requested = requested;
+        self.retry_gpu = None;
         if let Some(worker) = &mut self.background {
             worker.reset();
             return true;
@@ -708,8 +760,52 @@ impl Monitor {
             if self.gpu.is_none() {
                 self.win_gpu = crate::windows_cpu::GpuCounters::open();
             }
+            if !self.enabled() {
+                self.retry_gpu = Some(Instant::now());
+            }
             self.enabled()
         }
+    }
+    fn gpu_values(&mut self) -> ([f64; 8], bool) {
+        if !self.gpu_requested {
+            return ([f64::NAN; 8], false);
+        }
+        let due = self.retry_gpu.is_none_or(|t| t.elapsed().as_secs() >= 30);
+        if self.gpu.is_none() && self.win_gpu.is_none() && due {
+            self.set_gpu(true);
+        }
+        let native = self.gpu.as_ref().map(Gpu::read).unwrap_or([f64::NAN; 8]);
+        if (0.0..=100.).contains(&native[0]) {
+            self.win_gpu = None;
+            self.retry_gpu = None;
+            return (native, false);
+        }
+        // A driver can load successfully but deny utilization or lose a device.
+        // Never combine an all-adapter Windows load with one vendor's sensors.
+        if self.gpu.is_some() && self.win_gpu.is_none() && due {
+            self.win_gpu = crate::windows_cpu::GpuCounters::open();
+            self.retry_gpu = Some(Instant::now());
+        }
+        if let Some(w) = self.win_gpu.as_mut() {
+            let mut out = [f64::NAN; 8];
+            out[0] = w.load();
+            if !out[0].is_finite() {
+                if self
+                    .retry_gpu
+                    .get_or_insert_with(Instant::now)
+                    .elapsed()
+                    .as_secs()
+                    >= 30
+                {
+                    self.win_gpu = None;
+                    self.retry_gpu = None;
+                }
+            } else {
+                self.retry_gpu = None;
+            }
+            return (out, true);
+        }
+        (native, false)
     }
     // Mask stale data on a display copy only. CSV and chart history keep the original observations.
     pub fn display(&self, sample: &Sample, paused: bool) -> Sample {
@@ -845,11 +941,8 @@ impl Monitor {
             .as_ref()
             .map_or(Err("CPU 通道未开启"), |c| c.latest());
         let cpu_mhz = channels.as_ref().map_or(f64::NAN, |r| r.max_clock());
-        let [mut gpu, temp, vram, gpu_mhz, gpu_mem_mhz, gpu_watts, fan_pct, vram_total] =
-            self.gpu.as_ref().map(Gpu::read).unwrap_or([f64::NAN; 8]);
-        if let Some(w) = &mut self.win_gpu {
-            gpu = w.load();
-        }
+        let ([gpu, temp, vram, gpu_mhz, gpu_mem_mhz, gpu_watts, fan_pct, vram_total], gpu_windows) =
+            self.gpu_values();
         unsafe {
             let mut mem: MEMORYSTATUSEX = zeroed();
             mem.dwLength = std::mem::size_of_val(&mem) as u32;
@@ -866,6 +959,7 @@ impl Monitor {
             };
             let (time, offset_minutes) = observed_time();
             Sample {
+                top: None,
                 tick,
                 gap,
                 offset_minutes,
@@ -874,7 +968,7 @@ impl Monitor {
                 warming,
                 gpu_enabled: self.enabled(),
                 gpu_requested: self.gpu_requested,
-                gpu_windows: self.win_gpu.is_some(),
+                gpu_windows,
                 network_status,
                 disk_status,
                 time,
@@ -1079,6 +1173,10 @@ mod tests {
         }]
         .into();
         next.native.hottest_zone = Some(75.5);
+        next.advanced.cpu_core_max_mhz = 4300.;
+        assert!(next.measured_core_temp().is_nan());
+        assert_eq!(next.measured_mhz(), 4300.);
+        assert!(next.cpu_sources().contains("核温  ·  未提供"));
         let mut buf = vec![];
         csv(&History::from([first, next]), &mut buf).unwrap();
         let text = String::from_utf8(buf).unwrap();
@@ -1091,7 +1189,30 @@ mod tests {
         assert_eq!(records[2][column("win_cpu_1_0_load_pct")], "");
         assert_eq!(records[2][column("win_zone_max_C")], "75.50");
         assert_eq!(records[2][column("cpu_temp_C")], "");
+        assert_eq!(records[2][column("lhm_cpu_core_max_C")], "");
+        assert_eq!(records[2][column("lhm_cpu_core_max_mhz")], "4300.00");
+        assert_eq!(records[2][column("cpu_max_channel_mhz")], "");
         assert_eq!(records[1][column("cpu_max_channel_mhz")], "");
+    }
+    #[test]
+    fn absent_gpu_and_optional_sources_leave_other_readings_usable() {
+        let mut m = Monitor::new();
+        m.gpu_requested = true;
+        m.retry_gpu = Some(Instant::now());
+        let s = m.sample();
+        assert_eq!(s.reading(4).status, Status::Unsupported);
+        assert!(s.value(4).is_nan() && s.temp.is_nan() && s.vram.is_nan());
+        assert!(
+            s.value(1).is_finite() && s.measured_mhz().is_nan() && s.measured_core_temp().is_nan()
+        );
+        assert!(s.cpu_sources().contains("没有核心温度"));
+        let mut s = s;
+        s.gpu_enabled = true;
+        s.gpu_windows = true;
+        s.gpu = 0.;
+        assert_eq!(s.reading(4).source, "Windows GPU Engine");
+        assert_eq!(s.reading(4).value, Some(0.));
+        assert!(s.temp.is_nan() && s.vram.is_nan());
     }
     #[test]
     fn cpu_math() {

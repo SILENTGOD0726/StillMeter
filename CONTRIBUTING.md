@@ -81,7 +81,8 @@ cargo test --locked limited_token_reports_privilege_failure -- --ignored --nocap
 | `system_cleanup.rs` | 旧协议，仅在测试构建中编译。开发版拒绝旧命令行开关 |
 | `memory_tools.rs` | 内存状态、工作集回收、自动清理策略和页列表采样 |
 | `sensors.rs`、`tools_view.rs` | 本机传感器读取、内存管理页与侧边浮窗 |
-| `processes.rs` | x64 进程快照、排序、PID 与创建时间复核、请求关闭与重开 |
+| processes.rs | x64 进程快照、实时列表和回看排行、PID 与创建时间复核、请求关闭与重开 |
+| frames.rs | 按需读取所选进程的 Windows DXGI 事件、时间间隔统计和会话释放 |
 | `main.rs`、`preferences.rs` | 消息循环、定时器、窗口几何和偏好持久化 |
 | `view.rs`、`canvas.rs`、`scroll.rs` | 绘制、坐标变换、滚动与命中测试 |
 | `identity.rs`、`dialogs.rs`、`sampling.rs` | 引导、提示、确认和采样设置 |
@@ -94,3 +95,16 @@ cargo test --locked limited_token_reports_privilege_failure -- --ignored --nocap
 预览构建运行 `.\package.ps1`。签名构建显式传入 `-RequireSignature -SigningThumbprint <证书指纹>`，使用当前用户证书库与 Windows SDK 的 SignTool。先签主程序，再构建和签安装包。两者均验证时间戳、信任状态和签名证书，最后计算校验值。签名服务和时间戳服务需要联网。勿提交私钥。
 
 `cargo test --locked --offline live_windows_counters -- --ignored --nocapture` 直接验证 WDDM。`cargo test --locked --offline live_download -- --ignored --nocapture` 通过网络读取公开附件并在内存中校验，不安装。AMD、Intel 多机型实测及 CPU 硬件频率和核心温度验收仍须单独完成。
+
+### 验证帧时间与不支持的情况
+
+在允许创建 Windows 实时跟踪的开发机上，依次执行以下命令。测试仅使用本项目的离屏窗口和测试进程。专用渲染程序不会打包给用户。
+
+```powershell
+New-Item -ItemType Directory -Force build
+rustc -C link-self-contained=yes qa/dxgi-fixture.rs -o build/dxgi-fixture.exe
+cargo test --locked --offline windows_dxgi_fixture -- --ignored --nocapture
+cargo test --locked --offline windows_no_frame_timeout_and_reconnect -- --ignored --nocapture
+```
+
+首项使用 D3D11 软件渲染并定期延迟，核查收到事件、目标退出、最后一组读数和 PID 身份切换。第二项测量没有画面提交的测试进程，验证 15 秒超时后可立即重新连接。两项均不能替代实际游戏、普通账户和多品牌显卡的验收。权限不足时保持原账户权限，检查失败说明、CPU 峰值入口和常规监控。

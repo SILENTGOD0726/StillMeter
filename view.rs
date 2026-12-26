@@ -1,6 +1,10 @@
 pub const SCREENSHOT: usize = 151;
 pub const PEAK: usize = 153;
 pub const LIVE: usize = 154;
+pub const AT_TIME: usize = 156;
+pub const FRAME_PEAK: usize = 159;
+pub const FRAME_VIEW: usize = 157;
+pub const FRAME_TOGGLE: usize = 158;
 pub const OPEN_SHOTS: usize = 155;
 pub const READ_SOURCES: usize = 152;
 use crate::{canvas::*, identity, monitor::*, App};
@@ -655,7 +659,17 @@ impl App {
                 "监控中"
             },
         );
-        if let Some(msg) = self.status_hint {
+        if self.frames.active() && self.status_hint.is_none() {
+            c.rect(
+                350.,
+                585.,
+                99.,
+                38.,
+                9.,
+                tint(0xe7f2ef, 0xd0e7e2, self.heat(FRAME_VIEW)),
+            );
+            c.center(350., 604., 99., 12., BLUE, "帧时间测量中 ›");
+        } else if let Some(msg) = self.status_hint {
             c.rect(
                 350.,
                 585.,
@@ -814,7 +828,7 @@ impl App {
         let info = match i {
             1 => format!("{info}    ·    {}", self.ram.rate()),
             4 if self.monitor.enabled() && !s.gpu_enabled => {
-                "等待显卡驱动或 Windows GPU 计数器，若持续无读数请检查驱动".into()
+                "暂时读不到 GPU 负载，稍后会自动重试。其他指标仍在记录。".into()
             }
             4 if self.monitor.enabled() && s.gpu_windows => {
                 "Windows GPU 引擎  ·  所有适配器中最繁忙的引擎  ·  温度和显存不可用".into()
@@ -927,14 +941,14 @@ impl App {
                 ("已用显存", format!("{} GiB", number(s.vram / GIB))),
             ],
             _ => [
-                if s.cpu_mhz.is_finite() {
+                if s.measured_mhz().is_finite() {
                     (
                         if reviewing.is_some() {
                             "本次最高频率"
                         } else {
                             "本次最高频率  ›"
                         },
-                        crate::tools_view::ghz(s.cpu_mhz),
+                        crate::tools_view::ghz(s.measured_mhz()),
                     )
                 } else {
                     (
@@ -1061,7 +1075,14 @@ impl App {
                     format!("记录跨度 {duration}    ·    点击或拖动曲线回看")
                 }
             };
-            c.label(276., 547., 480., 13., MUTE, &note);
+            c.label(
+                276.,
+                547.,
+                if reviewing.is_some() { 319. } else { 480. },
+                13.,
+                MUTE,
+                &note,
+            );
             c.rect(
                 765.,
                 531.,
@@ -1082,6 +1103,17 @@ impl App {
                     compact(i, peak)
                 ),
             );
+        }
+        if reviewing.is_some() {
+            c.rect(
+                602.,
+                531.,
+                153.,
+                32.,
+                9.,
+                tint(0xe5efed, 0xcce4de, self.heat(AT_TIME)),
+            );
+            c.center(602., 547., 153., 13.5, BLUE, "当时的程序  ›");
         }
         if n == 0 {
             let hint = if current.status == Status::Loading {
@@ -1345,7 +1377,13 @@ impl App {
         } else if self.tools_page == crate::tools_view::SENSOR_TAB {
             self.draw_sensor_page(c);
         } else if let Some(ref p) = self.panel {
-            p.draw(c, &self.closed, self.hover, &self.cleaner);
+            p.draw(
+                c,
+                &self.closed,
+                self.hover,
+                &self.cleaner,
+                self.frames.active(),
+            );
         } else if self.device {
             self.inventory(c)
         } else {

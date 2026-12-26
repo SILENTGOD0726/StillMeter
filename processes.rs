@@ -1,4 +1,4 @@
-//! On-demand process view. No per-process handles are retained between samples.
+//! Live process view and bounded, local-only historical rankings. No per-process handles are retained between samples.
 use crate::{
     canvas::*,
     monitor::{GIB, MIB},
@@ -71,6 +71,9 @@ fn windows() -> HashMap<u32, HWND> {
     map
 }
 fn snapshot() -> Option<Vec<Row>> {
+    enumerate(true)
+}
+fn enumerate(include_windows: bool) -> Option<Vec<Row>> {
     unsafe {
         // The x64 NT layout places creation/user/kernel times at bytes 32, 40 and 48.
         // The public Windows binding names these slots Reserved1 and Reserved7.
@@ -96,7 +99,20 @@ fn snapshot() -> Option<Vec<Row>> {
             buffer.resize((needed as usize + 65536) / 8, 0);
         }
         let mut result = Vec::new();
-        let visible = windows();
+        let mut session = 0;
+        if !include_windows
+            && windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId(
+                GetCurrentProcessId(),
+                &mut session,
+            ) == 0
+        {
+            return None;
+        }
+        let visible = if include_windows {
+            windows()
+        } else {
+            HashMap::new()
+        };
         let base = buffer.as_ptr() as usize;
         let end = base + (needed as usize).min(buffer.len() * 8);
         let mut offset = 0;
@@ -108,6 +124,7 @@ fn snapshot() -> Option<Vec<Row>> {
             let pid = r.UniqueProcessId as u32;
             let start = r.ImageName.Buffer as usize;
             if pid != 0
+                && (include_windows || r.SessionId == session)
                 && start >= base
                 && start % 2 == 0
                 && start.saturating_add(r.ImageName.Length as usize) <= end
@@ -116,6 +133,17 @@ fn snapshot() -> Option<Vec<Row>> {
                     r.ImageName.Buffer,
                     r.ImageName.Length as usize / 2,
                 ));
+                let name = if include_windows {
+                    name
+                } else {
+                    name.rsplit(['/', '\\'])
+                        .next()
+                        .unwrap_or("")
+                        .chars()
+                        .filter(|ch| !ch.is_control())
+                        .take(80)
+                        .collect()
+                };
                 let time = |i: usize| u64::from_le_bytes(r.Reserved1[i..i + 8].try_into().unwrap());
                 result.push(Row {
                     name,
@@ -139,6 +167,179 @@ fn snapshot() -> Option<Vec<Row>> {
             offset += r.NextEntryOffset as usize;
         }
         Some(result)
+    }
+}
+
+#[derive(Clone)]
+pub struct Top {
+    pub start: Instant,
+    pub end: Instant,
+    pub groups: [Vec<(String, f64)>; 3],
+}
+#[derive(Default)]
+pub struct Tracker {
+    prior: Option<(Instant, Vec<Row>)>,
+    attempt: Option<Instant>,
+}
+impl Tracker {
+    pub fn sample(&mut self, s: &mut crate::monitor::Sample) {
+        if s.gap {
+            *self = Self::default();
+        }
+        if self
+            .attempt
+            .is_some_and(|t| s.tick.saturating_duration_since(t).as_millis() < 900)
+        {
+            return;
+        }
+        self.attempt = Some(s.tick);
+        let Some(rows) = enumerate(false) else {
+            self.prior = None;
+            return;
+        };
+        if let Some((start, prev)) = &self.prior {
+            let cores = unsafe { GetActiveProcessorCount(0xffff) }.max(1);
+            s.top = rank(*start, s.tick, prev, &rows, cores, s.period_ms).map(std::sync::Arc::new);
+        }
+        self.prior = Some((s.tick, rows));
+    }
+}
+fn rank(
+    start: Instant,
+    end: Instant,
+    prev: &[Row],
+    rows: &[Row],
+    cores: u32,
+    period_ms: u32,
+) -> Option<Top> {
+    let dt = end.checked_duration_since(start)?.as_secs_f64();
+    let max_gap = (period_ms as f64 * 0.003 + 1.).max(2.);
+    if !(0.5..=max_gap).contains(&dt) || cores == 0 {
+        return None;
+    }
+    let old: HashMap<_, _> = prev.iter().map(|r| ((r.pid, r.born), r)).collect();
+    let mut groups: [Vec<(String, f64)>; 3] = Default::default();
+    for r in rows {
+        let last = old.get(&(r.pid, r.born));
+        let cpu = last
+            .and_then(|o| r.cpu.checked_sub(o.cpu))
+            .map(|v| (v as f64 / (dt * 100000. * cores as f64)).min(100.));
+        let io = last.and_then(|o| {
+            Some((r.read.checked_sub(o.read)? as f64 + r.write.checked_sub(o.write)? as f64) / dt)
+        });
+        for (g, v) in groups.iter_mut().zip([cpu, Some(r.values[1]), io]) {
+            let Some(v) = v.filter(|v| v.is_finite() && *v > 0.) else {
+                continue;
+            };
+            let pos = g.partition_point(|item| item.1 >= v);
+            if pos < 5 {
+                if g.len() == 5 {
+                    g.pop();
+                }
+                g.insert(pos, (r.name.clone(), v));
+            }
+        }
+    }
+    Some(Top { start, end, groups })
+}
+impl crate::App {
+    pub fn ranked(&self) -> Option<&Top> {
+        let at = self.review_sample()?.tick;
+        let i = self.data.partition_point(|s| s.tick < at);
+        for s in self.data.iter().skip(i).take_while(|s| {
+            s.tick.duration_since(at).as_millis() <= (u128::from(s.period_ms) * 3 + 1000).max(2000)
+        }) {
+            if s.gap {
+                break;
+            }
+            if let Some(t) = &s.top {
+                return (t.start < at && at <= t.end).then_some(t);
+            }
+        }
+        None
+    }
+}
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+    fn item(pid: u32, cpu: u64, read: u64) -> Row {
+        Row {
+            name: format!("sample{pid}.exe"),
+            pid,
+            born: 1,
+            cpu,
+            read,
+            write: 0,
+            values: [0., pid as f64 * 1024., 0., 0.],
+            window: false,
+        }
+    }
+    #[test]
+    fn pid_reuse_missing_baseline_and_resets_cannot_create_spikes() {
+        let start = Instant::now();
+        let old = vec![item(1, 100, 100), item(2, 200, 100), item(3, 400, 800)];
+        let mut now = vec![
+            item(1, 1_000_100, 900),
+            item(2, 3_000_000, 9000),
+            item(3, 1, 1),
+            item(4, 999, 9000),
+        ];
+        now[1].born = 2;
+        let top = rank(
+            start,
+            start + std::time::Duration::from_secs(1),
+            &old,
+            &now,
+            2,
+            1000,
+        )
+        .unwrap();
+        for interval in [10, 60] {
+            let t = rank(
+                start,
+                start + std::time::Duration::from_secs(interval),
+                &old,
+                &now,
+                2,
+                interval as u32 * 1000,
+            )
+            .unwrap();
+            assert_eq!(t.groups[0][0].1, 5. / interval as f64);
+        }
+        assert_eq!(top.groups[0], vec![("sample1.exe".into(), 5.)]);
+        assert_eq!(top.groups[1][0].0, "sample4.exe");
+        assert_eq!(top.groups[2], vec![("sample1.exe".into(), 800.)]);
+        assert!(rank(
+            start,
+            start + std::time::Duration::from_secs(9),
+            &old,
+            &now,
+            2,
+            1000
+        )
+        .is_none());
+    }
+    #[test]
+    fn real_windows_snapshot_is_bounded_and_not_exported() {
+        let mut tracker = Tracker::default();
+        let mut m = crate::monitor::Monitor::new();
+        let mut frame = m.sample();
+        tracker.sample(&mut frame);
+        assert!(frame.top.is_none());
+        std::thread::sleep(std::time::Duration::from_millis(950));
+        let mut f = m.sample();
+        tracker.sample(&mut f);
+        let top = f.top.as_ref().unwrap();
+        assert!((1..=5).contains(&top.groups[1].len()));
+        for (n, _) in top.groups.iter().flatten() {
+            assert!(!n.contains(['\\', '/']));
+        }
+        let mut csv = vec![];
+        crate::monitor::csv(&crate::monitor::History::from([f]), &mut csv).unwrap();
+        assert!(!String::from_utf8(csv)
+            .unwrap()
+            .to_lowercase()
+            .contains(".exe"));
     }
 }
 impl Panel {
@@ -184,6 +385,9 @@ impl Panel {
             });
             self.error = self.job.is_none();
         }
+    }
+    pub fn needs_initial(&self) -> bool {
+        self.rows.is_empty() && !self.error
     }
     pub fn receive(&mut self, paused: bool) {
         if let Some((now, rows)) = crate::workers::Job::take(&mut self.job) {
@@ -258,6 +462,7 @@ impl Panel {
         }
         match (x, y) {
             (267..=566, 91..=130) => 40 + ((x - 267) / 100) as usize,
+            (579..=707, 91..=130) => crate::view::FRAME_VIEW,
             (717..=839, 91..=130) => 43,
             (841..=965, 91..=130) => 44,
             (475..=882, 140..=177) if !self.closed => 45 + ((x - 475) / 102) as usize,
@@ -280,6 +485,7 @@ impl Panel {
         closed: &[Closed],
         hover: usize,
         cleaner: &crate::memory_tools::Cleaner,
+        measuring: bool,
     ) {
         c.rect(267., 91., 300., 39., 12., 0xe7eeea);
         for (j, title) in ["全部进程", "窗口程序", "关闭记录"].iter().enumerate() {
@@ -307,6 +513,30 @@ impl Panel {
                 1,
             );
         }
+        c.rect(
+            579.,
+            91.,
+            128.,
+            39.,
+            11.,
+            if hover == crate::view::FRAME_VIEW {
+                0xcfe9e1
+            } else {
+                0xe6f2ee
+            },
+        );
+        c.center(
+            579.,
+            110.,
+            128.,
+            14.,
+            BLUE,
+            if measuring {
+                "帧时间 · 测量中"
+            } else {
+                "游戏帧时间"
+            },
+        );
         for (id, x, t) in [(43, 718., "资源监视器"), (44, 839., "任务管理器")] {
             if hover == id {
                 c.rect(x, 91., 120., 39., 10., 0xe3f0ea);
@@ -439,7 +669,18 @@ impl Panel {
                 "尚未请求关闭程序。关闭记录只保留在本次会话。",
             );
         } else if !self.closed && self.count() == 0 {
-            c.center(265., 329., 690., 15., MUTE, "当前筛选下没有程序");
+            c.center(
+                265.,
+                329.,
+                690.,
+                15.,
+                MUTE,
+                if self.job.is_some() && self.rows.is_empty() {
+                    "正在读取程序列表…"
+                } else {
+                    "当前筛选下没有程序"
+                },
+            );
         }
         if let Some(r) = self.selected() {
             let protected = cleaner.excluded.contains(&r.name.to_lowercase());
