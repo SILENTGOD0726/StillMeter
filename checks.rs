@@ -300,8 +300,16 @@ fn live_tools() {
         });
         capture("native-cpu");
         send(WM_KEYDOWN, VK_ESCAPE as usize, 0);
-        click(655, 118);
+        click(720, 118);
+        assert!(app(
+            |a| matches!(a.dialog, Some(Dialog::Extensions)) && !a.monitor.channels_enabled()
+        ));
+        capture("extensions");
+        click(727, 245);
         assert!(app(|a| a.monitor.channels_enabled()));
+        click(750, 115);
+        assert!(app(|a| a.dialog.is_none()));
+        sleep(Duration::from_millis(180));
         if !app(|a| a.monitor.enabled()) {
             click(799, 262);
         }
@@ -482,7 +490,12 @@ fn live_tools() {
                 break;
             }
         }
-        assert!(fixture.try_wait().unwrap().is_none());
+        assert_eq!(
+            fixture.try_wait().unwrap(),
+            None,
+            "fixture exited before recheck, elapsed {:?}",
+            started.elapsed()
+        );
         app(|a| {
             let r = a.cleaner.history.front().unwrap();
             println!("{}   {:?}   {:?}", r.summary(), r.observed, r.change_mib());
@@ -1021,6 +1034,27 @@ fn direct_controls_window() {
                 "unexpected command for key {k}"
             );
         }
+        click(100, 463);
+        assert_eq!(app(|a| a.selected), 4);
+        click(650, 118);
+        assert!(app(|a| matches!(
+            a.dialog,
+            Some(Dialog::FramePicker { .. })
+        ) && a.return_to_chart));
+        click(752, 114);
+        assert!(app(|a| a.dialog.is_none()
+            && a.panel.is_none()
+            && a.route().tab == 0
+            && a.selected == 4));
+        click(100, 140);
+        click(595, 35);
+        click(715, 117);
+        assert!(app(|a| matches!(a.dialog, Some(Dialog::Extensions))
+            && !a.monitor.channels_enabled()
+            && a.sensor_source.is_none()));
+        click(753, 112);
+        assert!(app(|a| a.dialog.is_none() && a.tools_page == SENSOR_TAB));
+        click(302, 35);
         // Use samples with known timestamps so this exercises real capture, not
         // only the math helper. The drag may continue outside the plot rect.
         app(|a| {

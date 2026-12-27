@@ -102,6 +102,7 @@ struct App {
     mouse: f32,
     interval: u32,
     panel: Option<processes::Panel>,
+    return_to_chart: bool,
     closed: Vec<processes::Closed>,
     settings: Option<Settings>,
     custom: bool,
@@ -133,9 +134,9 @@ impl App {
     }
     fn new() -> Self {
         unsafe {
-            let mut monitor = Monitor::new();
+            let (monitor, first) = Monitor::placeholder();
             let mut data = History::new();
-            push(&mut data, monitor.sample());
+            push(&mut data, first);
             let mut animate = 1i32;
             SystemParametersInfoW(
                 SPI_GETCLIENTAREAANIMATION,
@@ -186,6 +187,7 @@ impl App {
                 mouse: 0.,
                 interval: sampling::DEFAULT,
                 panel: None,
+                return_to_chart: false,
                 closed: Vec::new(),
                 settings: None,
                 custom: false,
@@ -306,6 +308,11 @@ impl App {
         }
         self.panel.as_mut().map(|p| &mut p.scroll)
     }
+    fn overlay_blocks(&self, x: i32, y: i32) -> bool {
+        let (sx, sy) = self.axes();
+        self.motion
+            .blocks_input((x as f32 / sx) as i32, (y as f32 / sy) as i32)
+    }
     fn target(&self, l: LPARAM) -> usize {
         let x = (l as i16 as f32 / self.axes().0) as i32;
         let y = ((l >> 16) as i16 as f32 / self.axes().1) as i32;
@@ -379,6 +386,9 @@ impl App {
                     NONE
                 };
             }
+            if self.pin.is_none() && (572..=721).contains(&x) && (100..=139).contains(&y) {
+                return FRAME_VIEW;
+            }
             if self.pin.is_some() && (602..=755).contains(&x) && (530..=565).contains(&y) {
                 return AT_TIME;
             }
@@ -448,6 +458,8 @@ impl App {
         };
         self.hardware
             .push(("内存传输率".into(), format!("{}{slots}", self.ram.rate())));
+        self.hardware
+            .push(("内存配置电压".into(), self.ram.voltage()));
         self.hwscroll
             .layout(146., 400., self.hardware.len() as f32 * 50.);
     }
@@ -468,6 +480,7 @@ impl App {
                     Dialog::Breakdown(_)
                         | Dialog::Frames
                         | Dialog::FramePicker { .. }
+                        | Dialog::Extensions
                         | Dialog::Sources
                 ) {
                     [154, 66, 692, 508]
@@ -1049,7 +1062,15 @@ unsafe fn program_action(hwnd: HWND, id: usize) {
             }
         }),
         70 => app(|a| a.welcome = None),
-        71 => app(|a| a.dialog = None),
+        71 => {
+            let back = app(|a| {
+                a.dialog = None;
+                std::mem::take(&mut a.return_to_chart)
+            });
+            if back {
+                program_action(hwnd, 31);
+            }
+        }
         72 => {
             let d = app(|a| a.dialog.take());
             match d {
@@ -1226,7 +1247,9 @@ unsafe fn action(hwnd: HWND, id: usize) {
             });
             if picker {
                 if app(|a| a.panel.is_none()) {
+                    let back = app(|a| a.route().tab == 0);
                     program_action(hwnd, 30);
+                    app(|a| a.return_to_chart = back);
                 }
                 app(|a| {
                     if let Some(p) = a.panel.as_mut() {
@@ -1305,6 +1328,7 @@ unsafe fn action(hwnd: HWND, id: usize) {
         FRAME_PEAK => {
             program_action(hwnd, 31);
             app(|a| {
+                a.return_to_chart = false;
                 a.dialog = None;
                 a.pin = None;
                 a.selected = 0;
@@ -1325,6 +1349,7 @@ unsafe fn action(hwnd: HWND, id: usize) {
                 *i = id - 160;
             }
         }),
+        EXTENSIONS => app(|a| a.dialog = Some(Dialog::Extensions)),
         READ_SOURCES => app(|a| a.dialog = Some(Dialog::Sources)),
         OPEN_SHOTS => {
             use std::os::windows::ffi::OsStrExt;
@@ -1973,6 +1998,10 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
         }
         WM_EXITSIZEMOVE => app(|a| a.persist()),
         WM_MOUSEWHEEL => {
+            let mut pt = POINT { x: lp as i16 as i32, y: (lp >> 16) as i16 as i32 };
+            if ScreenToClient(hwnd, &mut pt) != 0 && app(|a| a.overlay_blocks(pt.x, pt.y)) {
+                return 0;
+            }
             let delta = (wp >> 16) as i16 as f32;
             if app(|a| matches!(a.dialog, Some(Dialog::FramePicker { .. }))) {
                 if delta != 0. {
@@ -2020,6 +2049,9 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             }
         }
         WM_LBUTTONDOWN => {
+            if app(|a| a.overlay_blocks(lp as i16 as i32, (lp >> 16) as i16 as i32)) {
+                return 0;
+            }
             let edge =
                 app(|a| window_fx::resize_edge(a, lp as i16 as i32, (lp >> 16) as i16 as i32));
             if let Some(edge) = edge {

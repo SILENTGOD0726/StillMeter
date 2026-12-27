@@ -522,6 +522,7 @@ fn traffic(old: &[Link], new: &[Link], dt: f64) -> (f64, f64) {
 }
 // pdh.h: keep percentages above 100% when the processor boosts.
 pub(crate) const PDH_FMT_NOCAP100: u32 = 0x0000_8000;
+#[derive(Default)]
 struct Counters {
     query: isize,
     read: isize,
@@ -533,14 +534,7 @@ struct Counters {
 impl Counters {
     fn new() -> Self {
         unsafe {
-            let mut d = Self {
-                query: 0,
-                read: 0,
-                write: 0,
-                pagefile: 0,
-                pages_in: 0,
-                pages_out: 0,
-            };
+            let mut d = Self::default();
             if PdhOpenQueryW(null(), 0, &mut d.query) == 0 {
                 PdhAddEnglishCounterW(
                     d.query,
@@ -794,7 +788,7 @@ pub struct Monitor {
     last: Instant,
     net: Option<Vec<Link>>,
     counters: Counters,
-    native: crate::windows_cpu::Source,
+    native: Option<crate::windows_cpu::Source>,
     pub background: Option<crate::workers::Sampler>,
     gpu_requested: bool,
     gpu_since: Option<Instant>,
@@ -807,15 +801,31 @@ pub struct Monitor {
     win_gpu: Option<crate::windows_cpu::GpuCounters>,
 }
 impl Monitor {
+    // The UI needs a timestamp and physical memory before the first worker
+    // result. Leave PDH and adapter enumeration entirely to the sampler.
+    pub fn placeholder() -> (Self, Sample) {
+        let mut monitor = Self::deferred();
+        let first = monitor.snapshot(crate::sampling::DEFAULT);
+        (monitor, first)
+    }
     pub fn new() -> Self {
+        let mut monitor = Self::deferred();
+        monitor.open_counters();
+        monitor
+    }
+    fn open_counters(&mut self) {
+        self.counters = Counters::new();
+        self.native = Some(crate::windows_cpu::Source::new());
+    }
+    fn deferred() -> Self {
         Self {
-            counters: Counters::new(),
+            counters: Counters::default(),
             channels: None,
             primed: false,
-            cpu: cpu_times(),
-            net: links(),
+            cpu: None,
+            net: None,
             last: Instant::now(),
-            native: crate::windows_cpu::Source::new(),
+            native: None,
             background: None,
             gpu_requested: false,
             gpu_since: None,
@@ -1052,8 +1062,8 @@ impl Monitor {
             return;
         }
         self.primed = false;
-        self.cpu = cpu_times();
-        self.net = links();
+        self.cpu = None;
+        self.net = None;
         self.counters.get();
         self.last = Instant::now();
     }
@@ -1070,18 +1080,26 @@ impl Monitor {
         }
         Some(frame)
     }
+    #[cfg(test)]
     pub fn sample(&mut self) -> Sample {
-        self.sample_at(1000)
+        self.sample_at(crate::sampling::DEFAULT)
     }
     pub fn sample_at(&mut self, period_ms: u32) -> Sample {
+        // The window falls back to local sampling if the worker cannot start.
+        if self.native.is_none() {
+            self.open_counters();
+        }
+        self.snapshot(period_ms)
+    }
+    fn snapshot(&mut self, period_ms: u32) -> Sample {
         let tick = Instant::now();
         let elapsed = tick.saturating_duration_since(self.last);
         let dt = elapsed.as_secs_f64();
         let gap = elapsed.as_millis() > u128::from(period_ms) * 3 + 1000;
         let warming = !self.primed || gap;
-        self.primed = true;
+        self.primed = self.native.is_some();
         self.last = tick;
-        let now = cpu_times();
+        let now = self.native.as_ref().and_then(|_| cpu_times());
         let cpu = self
             .cpu
             .zip(now)
@@ -1089,7 +1107,7 @@ impl Monitor {
             .and_then(|(a, b)| busy(a, b))
             .unwrap_or(f64::NAN);
         self.cpu = now;
-        let next = links();
+        let next = self.native.as_ref().and_then(|_| links());
         let (down, up) = self
             .net
             .as_ref()
@@ -1172,7 +1190,11 @@ impl Monitor {
                 gpu: percentage(gpu),
                 temp,
                 vram,
-                native: self.native.sample(warming),
+                native: self
+                    .native
+                    .as_mut()
+                    .map(|source| source.sample(warming))
+                    .unwrap_or_default(),
                 cpu_mhz,
                 channels,
                 gpu_mhz,
@@ -1192,6 +1214,24 @@ impl Monitor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn startup_snapshot_does_not_prime_or_open_local_samplers() {
+        let (mut monitor, first) = Monitor::placeholder();
+        assert!(monitor.native.is_none() && monitor.counters.query == 0);
+        assert!(monitor.gpu.is_none() && monitor.win_gpu.is_none());
+        assert!(monitor.net.is_none() && monitor.cpu.is_none() && !monitor.primed);
+        assert!(first.native.rows.is_empty() && first.value(1).is_finite());
+        for metric in [0, 2, 3] {
+            assert_eq!(first.reading(metric).status, Status::Loading);
+        }
+        monitor.reset();
+        assert!(monitor.native.is_none() && monitor.net.is_none());
+        let baseline = monitor.sample_at(60_000);
+        assert!(monitor.native.is_some() && baseline.warming_up());
+        assert!(!monitor.sample_at(60_000).warming_up());
+        monitor.reset();
+        assert!(monitor.sample().warming_up());
+    }
     #[test]
     fn engine_recovery_keeps_the_next_difference_and_never_overrides_idle() {
         let t = Instant::now();

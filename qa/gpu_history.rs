@@ -6,7 +6,11 @@ fn paused_gpu(load: f64) -> App {
     a.ephemeral = true;
     a.paused = true;
     a.monitor.simulate_missing_gpu();
+    // The lightweight startup snapshot no longer primes the hardware counters.
+    let baseline = a.monitor.sample_at(60_000);
+    assert!(baseline.warming_up());
     let mut s = a.monitor.sample_at(60_000);
+    assert!(!s.warming_up());
     s.tick -= Duration::from_secs(1);
     s.cpu = 75.;
     s.gpu_enabled = true;

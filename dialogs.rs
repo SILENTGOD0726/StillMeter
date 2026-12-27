@@ -11,6 +11,7 @@ pub enum Dialog {
     Frames,
     FramePicker { page: usize, all: bool },
     Sources,
+    Extensions,
     Breakdown(usize),
     MemoryClean(u8),
     Trim(Row),
@@ -29,7 +30,14 @@ impl Dialog {
         {
             return 160 + (x - 190) as usize / 206;
         }
-        if matches!(self, Self::Sources | Self::Breakdown(_)) {
+        if matches!(self, Self::Extensions) {
+            match (x, y) {
+                (663..=795, 226..=264) => return crate::tools_view::CHANNEL_SOURCE,
+                (663..=795, 359..=397) => return crate::tools_view::SENSOR_SOURCE,
+                _ => {}
+            }
+        }
+        if matches!(self, Self::Sources | Self::Breakdown(_) | Self::Extensions) {
             return match (x, y) {
                 (698..=812, 95..=135) => 71,
                 (156..=844, 68..=572) => NONE_ID,
@@ -64,6 +72,9 @@ impl Dialog {
         }
         if matches!(self, Self::Frames) {
             return crate::frames::draw(c, app);
+        }
+        if matches!(self, Self::Extensions) {
+            return app.draw_extensions(c);
         }
         if let Self::Breakdown(metric) = self {
             c.rect(156., 68., 688., 504., 20., WHITE);

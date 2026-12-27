@@ -133,19 +133,33 @@ pub struct Motion {
     modal: bool,
     opening: bool,
     bounds: [i32; 4],
+    block_until: Option<Instant>,
     duration: f32,
     pub progress: f32,
     span_from: f64,
     pub capture: bool,
 }
 impl Motion {
+    // Closing removes the dialog from hit testing before its pixels disappear.
+    // Use wall time, not the animation clock, which can stretch after a slow paint.
+    pub fn blocks_input(&self, x: i32, y: i32) -> bool {
+        let [left, top, width, height] = self.bounds;
+        self.modal
+            && !self.opening
+            && self.start.is_some()
+            && self.block_until.is_some_and(|end| Instant::now() < end)
+            && (left..left + width).contains(&x)
+            && (top..top + height).contains(&y)
+    }
     pub fn overlay(&mut self, opening: bool, bounds: [i32; 4], now: Instant) {
+        let duration = Duration::from_millis(if opening { 200 } else { 160 });
         *self = Self {
             start: Some(now),
             modal: true,
             opening,
             bounds,
-            duration: if opening { 0.20 } else { 0.16 },
+            duration: duration.as_secs_f32(),
+            block_until: (!opening).then(|| now + duration),
             capture: true,
             opacity: 255,
             ..Self::default()
@@ -341,44 +355,59 @@ pub fn pace(hwnd: HWND) {
 // Advance the plot from the previous timestamp without synthesizing sensor values.
 // Only the chart rectangle is copied during the short reveal. The chart remains
 // fixed while inspecting points or when the effective animation preference is off.
-pub fn next_sample(a: &App) {
-    let mut shift = 0;
-    if a.animate
-        && !a.mini
-        && !a.drawer()
-        && !a.docked
-        && !a.paused
-        && a.route().tab == 0
-        && a.range == 0
-        && a.plot_span() >= 60.
-        && a.interval <= 2000
-        && a.motion.start.is_none()
-        && a.pin.is_none()
-        && a.hover != crate::view::PLOT
-        && a.dialog.is_none()
-        && a.settings.is_none()
-        && a.welcome.is_none()
-        && a.data.len() > 2
+fn chart_shift(a: &App) -> Option<i32> {
+    if !a.animate
+        || a.mini
+        || a.drawer()
+        || a.docked
+        || a.paused
+        || a.route().tab != 0
+        || a.motion.start.is_some()
+        || a.feedback.active()
+        || a.pin.is_some()
+        || a.hover == crate::view::PLOT
+        || a.dialog.is_some()
+        || a.settings.is_some()
+        || a.welcome.is_some()
+        || a.data.len() < 3
     {
-        let new = a.data.back().unwrap();
-        // Fast sources collect multiple samples per visible refresh. Scroll by the
-        // whole displayed interval, and never bridge missing or paused samples.
-        for old in a.data.iter().rev() {
-            if old.gap || !old.value(a.selected).is_finite() {
-                break;
+        return None;
+    }
+    let span = Duration::from_secs(crate::view::RANGES[a.range]);
+    let first = a.data.front()?.tick;
+    let new = a.data.back()?;
+    // When the visible range is growing the scale changes too. Only translate
+    // a chart whose old and new endpoints both had a full, fixed time axis.
+    if new.tick.saturating_duration_since(first) < span {
+        return None;
+    }
+    // Fast sources may produce several samples per visible refresh. Check the
+    // entire displayed interval, including an adapter switch and back.
+    for old in a.data.iter().rev() {
+        if old.gap
+            || !old.value(a.selected).is_finite()
+            || (a.selected == 4 && !old.same_gpu_source(new))
+        {
+            return None;
+        }
+        if old.tick <= a.refresh {
+            if old.tick.saturating_duration_since(first) < span {
+                return None;
             }
-            if old.tick <= a.refresh {
-                shift =
-                    (new.tick.saturating_duration_since(old.tick).as_secs_f32() * 620. * a.axes().0
-                        / 60.)
-                        .round() as i32;
-                break;
-            }
+            let elapsed = new.tick.saturating_duration_since(old.tick).as_secs_f64();
+            let width = f64::from(crate::review::WIDTH * a.axes().0);
+            let shift = (elapsed * width / span.as_secs_f64()).round() as i32;
+            // Very large steps reveal an empty strip instead of smooth motion.
+            return (1..60).contains(&shift).then_some(shift);
         }
     }
+    None
+}
+pub fn next_sample(a: &App) {
+    let shift = chart_shift(a);
     RENDER.with(|r| {
         let mut r = r.borrow_mut();
-        r.chart = (shift >= 2 && shift < 60).then(|| (Instant::now(), shift));
+        r.chart = shift.map(|dx| (Instant::now(), dx));
         r.chart_frame = false;
     });
 }
@@ -712,7 +741,10 @@ pub unsafe fn paint(dc: HDC, w: i32, h: i32, a: &mut App) {
             BitBlt(dc, 0, 0, w, h, front.dc, 0, 0, SRCCOPY);
         }
         if let Some((start, dx)) = r.chart {
-            let t = (start.elapsed().as_secs_f32() / 0.170).min(1.);
+            // Long ranges often move only one or two physical pixels. Avoid
+            // spending a full 170 ms redrawing the same integer position.
+            let duration = (dx as f32 * 0.020).clamp(0.034, 0.170);
+            let t = (start.elapsed().as_secs_f32() / duration).min(1.);
             let offset = (dx as f32 * (1. - t) * (1. - t) * (1. + 2. * t)).round() as i32;
             let px = |x: f32| (x * a.axes().0).round() as i32;
             let py = |y: f32| (y * a.axes().1).round() as i32;
@@ -849,4 +881,68 @@ fn feedback_settles_without_idle_frames() {
     assert!(f.tick(t + Duration::from_millis(300)));
     assert!(!f.tick(t + Duration::from_millis(480)));
     assert_eq!(f.heat(3), 0.);
+}
+
+#[test]
+fn closing_overlay_blocks_only_its_own_visible_area_and_expires_even_without_paint() {
+    let mut m = Motion::default();
+    let bounds = [154, 66, 692, 508];
+    m.overlay(true, bounds, Instant::now());
+    assert!(!m.blocks_input(755, 115));
+    m.overlay(false, bounds, Instant::now());
+    assert!(m.blocks_input(755, 115));
+    assert!(m.blocks_input(154, 66));
+    assert!(m.blocks_input(845, 573));
+    assert!(!m.blocks_input(846, 573));
+    assert!(!m.blocks_input(845, 574));
+    assert!(!m.blocks_input(960, 35));
+    m.overlay(false, bounds, Instant::now() - Duration::from_millis(180));
+    assert!(!m.blocks_input(755, 115));
+    assert!(m.present(Instant::now()));
+    assert!(!m.blocks_input(755, 115));
+}
+
+#[test]
+fn chart_shift_tracks_full_ranges_and_rejects_missing_segments() {
+    let mut a = App::new();
+    a.animate = true;
+    a.scale = 1.5;
+    a.selected = 1;
+    let mut s = a.data.pop_back().unwrap();
+    let base = s.tick;
+    s.total = 100.;
+    s.used = 20.;
+    s.gap = false;
+    s.gpu_enabled = true;
+    s.gpu_windows = true;
+    s.gpu = 0.;
+    for ms in [0, 900000, 900500, 901000] {
+        s.tick = base + Duration::from_millis(ms);
+        a.data.push_back(s.clone());
+    }
+    a.refresh = a.data[1].tick;
+    for (range, pixels) in [(0, 16), (1, 3), (2, 1)] {
+        a.range = range;
+        assert_eq!(chart_shift(&a), Some(pixels));
+    }
+    a.data[0].tick += Duration::from_millis(200);
+    assert_eq!(chart_shift(&a), None);
+    a.data[0].tick += Duration::from_secs(2);
+    assert_eq!(chart_shift(&a), None);
+    a.range = 1;
+    a.data[2].gap = true;
+    assert_eq!(chart_shift(&a), None);
+    a.data[2].gap = false;
+    a.selected = 4;
+    assert_eq!(chart_shift(&a), Some(3));
+    a.data[2].gpu_windows = false;
+    assert_eq!(chart_shift(&a), None);
+    a.data[2].gpu_windows = true;
+    a.data[2].gpu = f64::NAN;
+    assert_eq!(chart_shift(&a), None);
+    a.selected = 1;
+    a.range = 2;
+    a.scale = 1.;
+    a.refresh = a.data[2].tick;
+    assert_eq!(chart_shift(&a), None);
 }

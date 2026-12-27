@@ -31,6 +31,7 @@ pub const DOCK_MEMORY: usize = 138;
 pub const CPU_DETAIL: usize = 139;
 pub const CHANNEL_SOURCE: usize = 140;
 pub const CPU_VIEW: usize = 141;
+pub const EXTENSIONS: usize = 142;
 pub const DOCK_WIDTH: i32 = 306;
 impl Dock {
     pub fn height(&self) -> i32 {
@@ -76,12 +77,11 @@ pub fn memory_hit(x: i32, y: i32, a: &memory_tools::Cleaner) -> usize {
 pub fn sensor_hit(x: i32, y: i32) -> usize {
     match (x, y) {
         (812..=954, 101..=137) => DOCK,
-        (601..=800, 101..=137) => CHANNEL_SOURCE,
+        (660..=800, 101..=137) => EXTENSIONS,
         (271..=491, 173..=304) => CPU_DETAIL,
         (274..=413, 487..=519) => DOCK_SIDE,
         (419..=558, 487..=519) => DOCK_SCREEN,
         (564..=703, 487..=519) => DOCK_TOP,
-        (740..=955, 487..=519) => SENSOR_SOURCE,
         (274..=733, 526..=555) => GROUP + ((x - 274) / 92) as usize,
         _ => NONE,
     }
@@ -241,7 +241,7 @@ impl App {
             WORK => "修剪本会话可访问的进程，跳过关键进程和保护名单中的程序。",
             TRAY_HIDE => "托盘数字显示内存占用百分比。单击恢复，右击打开快捷菜单。",
             _ if action.options.targets == 0 => "请先勾选至少一个清理范围。",
-            _ => "仅回收当前会话的工作集。系统缓存和待机页保持不变。",
+            _ => "先看可用内存。电脑运行流畅时，通常无需清理。",
         };
         c.label(273., 151., 683., 13., MUTE, hint);
         let can_clean = action.options.targets != 0 && !action.busy();
@@ -337,16 +337,9 @@ impl App {
             c.rect(282., 312., 121., 32., 7., SOFT);
         }
         checkbox(c, 289., 328., opts.targets == memory_tools::WORKING);
-        c.label(311., 328., 200., 13., INK, "本会话工作集");
-        c.label(288., 369., 235., 12., MUTE, "仅处理有权限访问的程序。");
-        c.label(
-            288.,
-            403.,
-            235.,
-            12.,
-            MUTE,
-            "工作集可能回涨，读盘可能增加。",
-        );
+        c.label(311., 328., 200., 13., INK, "当前会话的程序");
+        c.label(288., 369., 235., 12., MUTE, "跳过关键进程和受保护的程序。");
+        c.label(288., 403., 235., 12., MUTE, "再次使用时可能需要重新读盘。");
         for (j, (label, on, value, id)) in [
             (
                 "内存占用达到",
@@ -393,7 +386,7 @@ impl App {
         } else if !action.running_auto() {
             "仅回收 ≥64 MiB 的后台工作集，跳过保护名单".into()
         } else if action.chosen_targets(memory_tools::Trigger::Timer) == 0 {
-            "已挂起  ·  自动清理须勾选「本会话工作集」".into()
+            "已挂起  ·  自动清理须勾选「当前会话的程序」".into()
         } else {
             format!(
                 "本会话后台 ≥64 MiB  ·  已保护 {} 个程序名",
@@ -452,7 +445,7 @@ impl App {
                 640.,
                 13.,
                 MUTE,
-                "选择单个进程回收工作集，或将同名程序加入保护名单。",
+                "可按程序查看内存占用，单独回收，或将常用程序加入保护名单。",
             );
             c.label(
                 287.,
@@ -532,60 +525,48 @@ impl App {
         };
         match group {
             0 => vec![
-                ("负载", compact(0, s.value(0))),
+                ("总负载", compact(0, s.value(0))),
+                ("最忙逻辑处理器", compact(0, s.native.busiest())),
                 if s.measured_mhz().is_finite() {
-                    ("本次最高", ghz(s.measured_mhz()))
+                    ("最高频率", ghz(s.measured_mhz()))
+                } else if let Some(watts) = s.channels.as_ref().ok().and_then(|r| r.power) {
+                    ("CPU 功耗", label_measure(watts as f64, 1, "W"))
+                } else if advanced.cpu_volts.is_finite() {
+                    ("核心电压", sensor(advanced.cpu_volts, "V", 2))
                 } else {
-                    ("最高负载", compact(0, s.native.busiest()))
+                    (
+                        "逻辑处理器",
+                        if s.native.rows.is_empty() {
+                            "—".into()
+                        } else {
+                            format!("{} 个", s.native.rows.len())
+                        },
+                    )
                 },
                 if s.measured_core_temp().is_finite() {
                     ("最高核温", label_measure(s.measured_core_temp(), 1, "°C"))
+                } else if advanced.cpu_temp.is_finite() {
+                    ("封装温度", sensor(advanced.cpu_temp, "°C", 1))
                 } else {
-                    if advanced.cpu_temp.is_finite() {
-                        ("封装温度", sensor(advanced.cpu_temp, "°C", 1))
-                    } else {
-                        (
-                            "相对性能",
-                            label_measure(s.native.mean_performance(), 0, "%"),
-                        )
-                    }
-                },
-                if let Some(watts) = s.channels.as_ref().ok().and_then(|r| r.power) {
-                    ("CPU 功耗", label_measure(watts as f64, 1, "W"))
-                } else {
-                    if advanced.cpu_volts.is_finite() {
-                        ("核心电压", sensor(advanced.cpu_volts, "V", 2))
-                    } else {
-                        (
-                            "系统热区",
-                            label_measure(s.native.hottest_zone.unwrap_or(f64::NAN), 1, "°C"),
-                        )
-                    }
+                    ("核心温度", "未提供".into())
                 },
             ],
             1 => vec![
-                ("配置传输率", self.ram.rate()),
-                ("配置电压", self.ram.voltage()),
-                (
-                    "已用 / 可用",
-                    if s.total.is_finite() {
-                        format!("{:.2} / {:.2} GiB", s.used / GIB, (s.total - s.used) / GIB)
-                    } else {
-                        "—".into()
-                    },
-                ),
-                (
-                    "读 / 写带宽",
-                    if advanced.ram_read_bps.is_finite() || advanced.ram_write_bps.is_finite() {
+                ("使用率", compact(1, s.value(1))),
+                ("已用", label_measure(s.used / GIB, 2, "GiB")),
+                ("可用", label_measure((s.total - s.used) / GIB, 2, "GiB")),
+                if advanced.ram_read_bps.is_finite() || advanced.ram_write_bps.is_finite() {
+                    (
+                        "读 / 写带宽",
                         format!(
                             "{} / {}",
                             compact(2, advanced.ram_read_bps),
                             compact(2, advanced.ram_write_bps)
-                        )
-                    } else {
-                        "无计数器".into()
-                    },
-                ),
+                        ),
+                    )
+                } else {
+                    ("传输速率", self.ram.rate())
+                },
             ],
             2 if !self.monitor.enabled() => vec![("监控未开启", "返回主窗开启".into())],
             2 if s.reading(4).value.is_none() => vec![
@@ -798,7 +779,7 @@ impl App {
             684.,
             12.5,
             MUTE,
-            "横条表示负载。Windows 报告的 MHz 可能是标称值，不能用它判断是否降频。",
+            &format!("平均相对性能 {}（可超过 100%）    ·    横条表示负载。Windows 报告的 MHz 可能是标称值，不能据此判断降频。", label_measure(native.mean_performance(),0,"%")) ,
         );
     }
     fn draw_channels(&self, c: &Canvas) {
@@ -938,40 +919,134 @@ impl App {
             "编号与数据源一致，非物理核心计数。横条相对本次最高频率，刷新取决于数据源。",
         );
     }
+    pub fn draw_extensions(&self, c: &Canvas) {
+        c.rect(156., 68., 688., 504., 20., WHITE);
+        c.text(190., 114., 430., 24., true, INK, "扩展读数", 0);
+        pill(
+            c,
+            [698., 95., 114., 40.],
+            "返回",
+            false,
+            self.hover == 71,
+            true,
+        );
+        c.label(
+            190.,
+            153.,
+            620.,
+            14.,
+            MUTE,
+            "日常监控无需额外软件。如果电脑上已有以下工具，可以在这里读取更多数据。",
+        );
+        let sample = self.current_sample();
+        let ab = self.monitor.channels_enabled();
+        let lhm = self.sensor_source.as_ref();
+        let ab_status = if !ab {
+            "未启用"
+        } else if self.paused {
+            "已启用，采样已暂停"
+        } else {
+            match &sample.channels {
+                Ok(_) => "已连接",
+                Err(e) => *e,
+            }
+        };
+        let lhm_status = lhm.map_or("未启用", |s| s.status.as_str());
+        for (y, name, what, source, on, status) in [
+            (
+                185.,
+                "MSI Afterburner",
+                "读取监控中已启用的 CPU 核心温度、频率和功耗。",
+                CHANNEL_SOURCE,
+                ab,
+                ab_status,
+            ),
+            (
+                318.,
+                "LibreHardwareMonitor",
+                "读取核心温度、封装温度、电压和内存带宽等。",
+                SENSOR_SOURCE,
+                lhm.is_some(),
+                lhm_status,
+            ),
+        ] {
+            card(c, 190., y, 620., 119.);
+            c.text(210., y + 26., 435., 17., true, INK, name, 0);
+            c.label(210., y + 57., 443., 13., MUTE, what);
+            c.dot(215., y + 89., 3.5, if on { BLUE } else { 0xa5b7b5 });
+            c.label(
+                228.,
+                y + 89.,
+                552.,
+                12.5,
+                if on { BLUE } else { MUTE },
+                status,
+            );
+            pill(
+                c,
+                [663., y + 41., 132., 38.],
+                if on { "停止读取" } else { "启用读取" },
+                on,
+                self.hover == source,
+                true,
+            );
+        }
+        c.label(
+            190.,
+            476.,
+            620.,
+            13.,
+            MUTE,
+            "LibreHardwareMonitor 需在本机启用 Web 服务，地址为 127.0.0.1:8085。",
+        );
+        c.label(
+            190.,
+            507.,
+            620.,
+            13.,
+            MUTE,
+            "可用项目取决于硬件和数据源。未报告的读数会留空。",
+        );
+        c.label(
+            190.,
+            538.,
+            620.,
+            13.,
+            MUTE,
+            "停止读取只会断开 StillMeter 与数据源的连接。",
+        );
+    }
     pub fn draw_sensor_page(&self, c: &Canvas) {
         if self.cpu_detail {
             return self.draw_channels(c);
         }
-        c.text(272., 115., 310., 26., true, INK, "实时传感器", 0);
-        let active = self.monitor.channels_enabled();
+        let sample = self.current_sample();
+        let active = self.monitor.channels_enabled() || self.sensor_source.is_some();
+        c.text(272., 115., 325., 26., true, INK, "传感器", 0);
         pill(
             c,
-            [601., 101., 199., 36.],
+            [660., 101., 140., 36.],
             if active {
-                "断开 Afterburner"
+                "扩展读数 · 已开启"
             } else {
-                "读取 Afterburner"
+                "扩展读数  ›"
             },
-            active,
-            self.hover == CHANNEL_SOURCE,
+            false,
+            self.hover == EXTENSIONS,
             true,
         );
-        let sample = self.current_sample();
-        let status = self.sensor_source.as_ref().map_or(
-            match &sample.channels {
-                Ok(_) => "Windows 负载与性能  ·  已接入 Afterburner  ·  点击处理器查看详情",
-                Err(_) if !active => {
-                    "基础监控由 Windows 提供，外部传感器可选。点处理器查看各项负载。"
-                }
-                Err(_) => "Windows 负载与性能  ·  可选硬件读数暂不可用，正在重试",
-            },
-            |w| w.status.as_str(),
-        );
+        let status = if self.paused {
+            "采样已暂停，当前显示暂停前的读数。"
+        } else if active {
+            "已开启扩展读取。点击「扩展读数」查看各项连接状态。"
+        } else {
+            "基础读数来自 Windows 和硬件驱动，无需安装其他软件。"
+        };
         c.label(273., 151., 680., 13., MUTE, status);
         pill(
             c,
             [812., 101., 142., 36.],
-            "打开侧边浮窗",
+            "打开侧窗",
             true,
             self.hover == DOCK,
             true,
@@ -1048,17 +1123,14 @@ impl App {
                 );
             }
         }
+        c.text(274., 468., 156., 15., true, INK, "侧窗设置", 0);
         c.label(
-            273.,
-            465.,
-            675.,
+            366.,
+            468.,
+            556.,
             12.,
             MUTE,
-            if self.sensor_source.is_some() {
-                "高级指标须由 LibreHardwareMonitor 发布至本机 127.0.0.1:8085。"
-            } else {
-                "系统热区不代表 CPU 核心温度。峰值取自当前记录，内存分页表示系统读写的页面数量。"
-            },
+            "选择停靠位置和需要常驻显示的指标",
         );
         let screen = if self.dock_config.display == 0 {
             "当前屏幕".into()
@@ -1095,18 +1167,13 @@ impl App {
                 true,
             );
         }
-        let on = self.sensor_source.is_some();
-        pill(
-            c,
-            [740., 487., 215., 32.],
-            if on {
-                "断开 LibreHardwareMonitor"
-            } else {
-                "读取 LibreHardwareMonitor"
-            },
-            on,
-            self.hover == SENSOR_SOURCE,
-            true,
+        c.right(
+            716.,
+            503.,
+            234.,
+            12.,
+            MUTE,
+            &format!("显示 {} / 5 项", self.dock_config.groups.count_ones()),
         );
         for (i, name) in GROUPS.iter().enumerate() {
             let x = 274. + 92. * i as f32;
@@ -1212,6 +1279,18 @@ impl App {
             &crate::sampling::display(self.interval),
         );
     }
+}
+
+#[test]
+fn cpu_card_never_labels_a_thermal_zone_as_core_temperature() {
+    let a = App::new();
+    let mut s = a.current_sample();
+    s.native.hottest_zone = Some(91.);
+    assert_eq!(a.sensor_group(0, &s)[3], ("核心温度", "未提供".into()));
+    s.advanced.cpu_temp = 68.;
+    assert_eq!(a.sensor_group(0, &s)[3], ("封装温度", "68.0 °C".into()));
+    s.advanced.cpu_core_max_c = 73.;
+    assert_eq!(a.sensor_group(0, &s)[3], ("最高核温", "73.0 °C".into()));
 }
 
 #[derive(Debug, Clone, Copy)]

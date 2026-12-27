@@ -893,6 +893,43 @@ impl App {
             ][i],
             0,
         );
+        if reviewing.is_none() {
+            let push = self.feedback.down(FRAME_VIEW);
+            let y = 101. + 1.5 * push;
+            c.rect(
+                572.,
+                y,
+                149.,
+                36.,
+                10.,
+                tint(0xeaf3f1, 0xd2e8e4, self.heat(FRAME_VIEW)),
+            );
+            c.plot(
+                &[
+                    (585., y + 21.),
+                    (590., y + 21.),
+                    (594., y + 11.),
+                    (599., y + 25.),
+                    (603., y + 16.),
+                    (608., y + 16.),
+                ],
+                1.75,
+                BLUE,
+                None,
+            );
+            c.center(
+                610.,
+                y + 18.,
+                103.,
+                13.5,
+                BLUE,
+                if self.frames.active() {
+                    "查看帧时间"
+                } else {
+                    "游戏帧时间"
+                },
+            );
+        }
         let info = match i {
             0 => self.detail("处理器"),
             1 => self.detail("内存"),
