@@ -160,6 +160,9 @@ fn observed_time() -> (SYSTEMTIME, Option<i32>) {
     }
 }
 impl Sample {
+    pub fn warming_up(&self) -> bool {
+        self.warming
+    }
     pub fn same_gpu_source(&self, other: &Self) -> bool {
         self.gpu_windows == other.gpu_windows
             && self.gpu_key == other.gpu_key
@@ -756,6 +759,34 @@ impl Drop for Gpu {
         }
     }
 }
+// An opened GPU query can be empty while the driver initializes. Always read the
+// next interval before deciding to replace it, even with 60 s sampling.
+#[derive(Default)]
+struct EngineHealth {
+    missing_since: Option<Instant>,
+    fallback: bool,
+}
+impl EngineHealth {
+    fn observe(&mut self, load: f64, now: Instant) -> bool {
+        if load.is_finite() {
+            *self = Self::default();
+            return false;
+        }
+        let Some(since) = self.missing_since else {
+            self.missing_since = Some(now);
+            return false;
+        };
+        self.fallback = true;
+        if now.saturating_duration_since(since).as_secs() >= 30 {
+            self.missing_since = Some(now);
+            return true;
+        }
+        false
+    }
+    fn allow_vendor(&self, matched: bool, count: Option<u32>, named: bool) -> bool {
+        matched || (self.fallback && count == Some(1) && named)
+    }
+}
 pub struct Monitor {
     channels: Option<crate::cpu_channels::Source>,
     primed: bool,
@@ -771,7 +802,7 @@ pub struct Monitor {
     retry_gpu: Option<Instant>,
     adapters: crate::adapters::Inventory,
     use_windows: bool,
-    gpu_failure: Option<Instant>,
+    engines: EngineHealth,
     retry_vendor: Option<Instant>,
     win_gpu: Option<crate::windows_cpu::GpuCounters>,
 }
@@ -792,7 +823,7 @@ impl Monitor {
             retry_gpu: None,
             adapters: Default::default(),
             use_windows: false,
-            gpu_failure: None,
+            engines: EngineHealth::default(),
             retry_vendor: None,
             win_gpu: None,
         }
@@ -833,7 +864,7 @@ impl Monitor {
         }
         self.gpu = None;
         self.win_gpu = None;
-        self.gpu_failure = None;
+        self.engines = EngineHealth::default();
         self.retry_vendor = None;
         self.adapters = Default::default();
         if !requested {
@@ -864,9 +895,6 @@ impl Monitor {
         if self
             .retry_gpu
             .is_some_and(|since| since.elapsed().as_secs() >= 30)
-            || self
-                .gpu_failure
-                .is_some_and(|since| since.elapsed().as_secs() >= 30)
         {
             self.set_gpu(true);
         }
@@ -886,7 +914,7 @@ impl Monitor {
                 let native = g.read();
                 if (0.0..=100.).contains(&native[0]) {
                     self.win_gpu = None;
-                    self.gpu_failure = None;
+                    self.engines = EngineHealth::default();
                     self.retry_gpu = None;
                     return (native, None);
                 }
@@ -906,12 +934,15 @@ impl Monitor {
         if let Some(w) = self.win_gpu.as_mut() {
             let (load, memory) = w.sample();
             key = w.selected;
-            if load.is_finite() {
-                self.gpu_failure = None;
-            } else {
-                self.gpu_failure.get_or_insert_with(Instant::now);
-            }
             windows = Some((load, memory));
+            if self.engines.observe(load, Instant::now()) {
+                // Open a replacement before dropping the old handle. Do not
+                // discard healthy driver sensors or reinitialize the whole GPU.
+                if let Some(replacement) = crate::windows_cpu::GpuCounters::open() {
+                    self.win_gpu = Some(replacement);
+                    self.adapters = crate::adapters::Inventory::read();
+                }
+            }
         }
         // Never label an iGPU sample with device 0's temperature or memory.
         // If the identity is ambiguous, keep the complete Windows reading.
@@ -920,7 +951,13 @@ impl Monitor {
                 && g.name
                     .as_deref()
                     .is_some_and(|n| self.adapters.matches_nvidia(key, n));
-            if windows.is_none() || unique {
+            if windows.is_none()
+                || self.engines.allow_vendor(
+                    unique,
+                    g.count,
+                    g.name.as_deref().is_some_and(|n| !n.is_empty()),
+                )
+            {
                 let native = g.read();
                 if (0.0..=100.).contains(&native[0]) {
                     self.retry_vendor = None;
@@ -1155,6 +1192,27 @@ impl Monitor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn engine_recovery_keeps_the_next_difference_and_never_overrides_idle() {
+        let t = Instant::now();
+        let at = |sec| t + std::time::Duration::from_secs(sec);
+        let mut health = EngineHealth::default();
+        assert!(!health.observe(f64::NAN, at(0)));
+        assert!(!health.allow_vendor(false, Some(1), true));
+        assert!(!health.observe(42., at(60)));
+        assert!(!health.allow_vendor(false, Some(1), true));
+        assert!(!health.observe(f64::NAN, at(120)));
+        assert!(health.observe(f64::NAN, at(180)));
+        assert!(health.allow_vendor(false, Some(1), true));
+        assert!(!health.allow_vendor(false, Some(2), true));
+        assert!(!health.allow_vendor(false, Some(1), false));
+        assert!(!health.observe(f64::NAN, at(181)));
+        assert!(health.observe(f64::NAN, at(210)));
+        assert!(!health.observe(0., at(270)));
+        assert!(!health.allow_vendor(false, Some(1), true));
+        assert!(health.allow_vendor(true, Some(1), true));
+        assert!(health.missing_since.is_none());
+    }
     #[test]
     fn lost_baseline_is_not_silence() {
         let old = [(1, 100, 60)];

@@ -233,6 +233,14 @@ impl App {
             self.scale * self.extent.1 / H as f32,
         )
     }
+    fn reset_process_rates(&mut self, hwnd: HWND) {
+        if let Some(panel) = self.panel.as_mut() {
+            panel.reset_baseline(self.paused);
+            if !panel.closed && (!self.paused || panel.needs_initial()) {
+                panel.request(hwnd);
+            }
+        }
+    }
     fn sync_screens(&mut self, count: usize) {
         self.screens = count.max(1);
         if self.dock_config.display > self.screens {
@@ -1408,6 +1416,8 @@ unsafe fn action(hwnd: HWND, id: usize) {
         }
         PAUSE => app(|a| {
             a.paused = !a.paused;
+            a.reset_process_rates(hwnd);
+            KillTimer(hwnd, 23);
             if a.paused {
                 a.frames.stop();
                 KillTimer(hwnd, 1);
@@ -1424,6 +1434,7 @@ unsafe fn action(hwnd: HWND, id: usize) {
         CANCEL => app(|a| a.settings = None),
         APPLY => app(|a| {
             if a.apply_rate() && !a.paused {
+                KillTimer(hwnd, 23);
                 a.monitor.reset();
                 a.gap = true;
                 a.monitor.request(hwnd, a.interval);
@@ -1634,6 +1645,8 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             if wp == PBT_APMRESUMEAUTOMATIC as usize || wp == PBT_APMRESUMESUSPEND as usize =>
         {
             app(|a| {
+                KillTimer(hwnd, 23);
+                a.reset_process_rates(hwnd);
                 a.monitor.devices_changed();
                 a.monitor.reset();
                 a.gap = true;
@@ -1803,7 +1816,13 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                         }
                     }
                 });
-            } else if wp == 1 || wp == 19 {
+            } else if wp == 1 || wp == 19 || wp == 23 {
+                if wp == 23 {
+                    KillTimer(hwnd, 23);
+                    if app(|a| a.paused || a.interval <= 1500 || !a.data.back().unwrap().warming_up()) {
+                        return 0;
+                    }
+                }
                 let draw = app(|a| {
                     let mut sample = if a.monitor.background.is_some() {
                         // The timer also drains completed work when a posted notification
@@ -1837,6 +1856,11 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                             .as_millis()
                             > a.interval as u128 * 3 + 1000;
                     a.gap = false;
+                    // One follow-up after a fresh baseline. Keep the selected periodic
+                    // timer unchanged, including 30/60 s profiles.
+                    if sample.warming_up() && a.interval > 1500 {
+                        SetTimer(hwnd, 23, 1000, None);
+                    }
                     push(&mut a.data, sample);
                     a.validate_pin();
                     if a.cpu_detail {
@@ -2370,6 +2394,8 @@ fn main() {
             if a.monitor.background.is_some() {
                 a.gap = true;
                 a.monitor.request(hwnd, a.interval);
+            } else if a.interval > 1500 {
+                SetTimer(hwnd, 23, 1000, None);
             }
         });
         SetTimer(hwnd, 1, app(|a| a.interval), None);

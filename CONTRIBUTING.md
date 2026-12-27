@@ -147,3 +147,14 @@ cargo test --locked --offline gpu_empty_views -- --ignored --nocapture
 ```
 
 最后一项在 build/v3 生成显卡未提供读数、暂停、传感器、来源与关闭后回看的截图。缺失读数与实测 0% 必须能区分，空白图表区域不能触发关闭监控。用打包版再走一遍「暂停 → 关闭显卡监控 → 定位 CPU 峰值 → 切到 GPU → 返回最新 → 重新开启 → 继续」。核对同一时刻的来源和显存，恢复前不应出现旧的实时读数。
+
+### 长间隔与暂停后的首组读数
+
+```powershell
+cargo test --locked --offline isolated_point
+cargo test --locked --offline pause_discards_pending
+cargo test --locked --offline engine_recovery
+cargo test --locked --offline isolated_samples_are_visible -- --ignored --nocapture
+```
+
+最后一项直接检查 Windows GDI+ 绘制后的像素。暂停前后的两个独立点都应可见，两点之间不应连线。另用打包版将采样间隔设为 60 秒，选择 CPU 和 1 分钟图，重启后在第 2、63、123 秒记录画面，再切至 5 分钟。确认首组速率尽快出现，后续保持原间隔，窗口内只有一个点时不应误报为首次启动。点选峰值、返回实时、暂停后继续，确认首组速率恢复且没有跨暂停连线。

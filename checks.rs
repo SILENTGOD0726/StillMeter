@@ -1535,3 +1535,49 @@ fn gpu_empty_views() {
         GdiplusShutdown(token);
     }
 }
+
+#[test]
+#[ignore = "Windows GDI+ raster check for a chart with two isolated samples"]
+fn isolated_samples_are_visible_without_bridging_a_pause() {
+    unsafe {
+        let mut token = 0;
+        let mut input: GdiplusStartupInput = zeroed();
+        input.GdiplusVersion = 1;
+        assert_eq!(GdiplusStartup(&mut token, &input, null_mut()), 0);
+        let mut a = App::new();
+        a.ephemeral = true;
+        a.scale = 1.;
+        a.dpi = 1.;
+        a.selected = 1;
+        a.paused = true;
+        let mut s = a.data.pop_back().unwrap();
+        s.total = 100.;
+        s.used = 25.;
+        s.tick -= Duration::from_secs(3);
+        a.data.push_back(s.clone());
+        s.gap = true;
+        s.tick += Duration::from_secs(3);
+        a.data.push_back(s);
+        let dc = GetDC(null_mut());
+        let mem = CreateCompatibleDC(dc);
+        let bmp = CreateCompatibleBitmap(dc, 1000, 640);
+        let old = SelectObject(mem, bmp);
+        {
+            let c = canvas::Canvas::layout(mem, &a);
+            a.draw(&c);
+        }
+        let y = 365; // 25% at a 40% ceiling, plot [288,492].
+        let mark = GetPixel(mem, 588, y);
+        let between = GetPixel(mem, 743, y);
+        let last = GetPixel(mem, 898, y);
+        SelectObject(mem, old);
+        DeleteObject(bmp);
+        DeleteDC(mem);
+        ReleaseDC(null_mut(), dc);
+        drop(a);
+        GdiplusShutdown(token);
+        assert_ne!(last, 0xffffffff);
+        assert_eq!(mark, last, "missing isolated sample");
+        assert_ne!(between, last, "unexpected line across pause");
+    }
+}

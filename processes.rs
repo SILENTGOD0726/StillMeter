@@ -44,7 +44,7 @@ pub struct Closed {
 pub struct Panel {
     job: Option<crate::workers::Job<(Instant, Option<Vec<Row>>)>>,
     rows: Vec<Row>,
-    last: Instant,
+    last: Option<Instant>,
     pub sort: usize,
     pub scroll: crate::scroll::Scroll,
     pub selection: Option<(u32, u64)>,
@@ -288,6 +288,66 @@ mod history_tests {
         }
     }
     #[test]
+    fn pause_discards_pending_process_rows_and_restarts_rates() {
+        use std::time::Duration;
+        let mut p = Panel::empty(0);
+        let t = Instant::now();
+        let at = |seconds| t + Duration::from_secs(seconds);
+        p.apply(t, Some(vec![item(42, 0, 0)]));
+        p.apply(at(2), Some(vec![item(42, 200_000, 8192)]));
+        p.selection = Some((42, 1));
+        p.query = "sample42".into();
+        p.searching = true;
+        let before = p.selected().unwrap().values;
+        assert_eq!(before[2], 4096.);
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        p.job = crate::workers::Job::start(
+            std::ptr::null_mut(),
+            crate::workers::PROCESSES,
+            move || {
+                let _ = rx.recv();
+                (t, Some(vec![item(42, 0, 0)]))
+            },
+        );
+        assert!(p.refreshing());
+        p.reset_baseline(true);
+        assert!(!p.refreshing());
+        tx.send(()).unwrap();
+        assert_eq!(p.selected().unwrap().values, before);
+
+        // A manual refresh in the paused frame picker must not bridge the pause either.
+        p.apply(at(20), Some(vec![item(42, 900_000, 700_000)]));
+        p.reset_baseline(false);
+        let no_rates = |panel: &Panel| {
+            let values = panel.selected().unwrap().values;
+            assert_eq!(values[1], before[1]);
+            assert!([0, 2, 3].into_iter().all(|i| values[i].is_nan()));
+            assert_eq!(panel.query, "sample42");
+            assert!(panel.searching);
+        };
+        no_rates(&p);
+        p.apply(at(32), Some(vec![item(42, 1_000_000, 1_000_000)]));
+        no_rates(&p);
+        p.apply(at(34), Some(vec![item(42, 1_000_000, 1_000_024)]));
+        let resumed = p.selected().unwrap().values;
+        assert_eq!((resumed[0], resumed[2], resumed[3]), (0., 12., 0.));
+    }
+    #[test]
+    fn process_rates_require_matching_identity_and_increasing_counters() {
+        use std::time::Duration;
+        let mut p = Panel::empty(1);
+        let t = Instant::now();
+        p.apply(t, Some(vec![item(42, 100, 100)]));
+        let mut reused = item(42, 200, 200);
+        reused.born = 2;
+        p.apply(t + Duration::from_secs(2), Some(vec![reused.clone()]));
+        assert!(p.rows[0].values[0].is_nan() && p.rows[0].values[2].is_nan());
+        reused.read = 10;
+        p.apply(t + Duration::from_secs(4), Some(vec![reused]));
+        assert!(p.rows[0].values[2].is_nan());
+        assert_eq!(p.rows[0].values[0], 0.);
+    }
+    #[test]
     fn picker_keeps_same_session_only_and_distinguishes_equal_names() {
         let mut p = Panel::empty(0);
         p.rows = vec![
@@ -403,7 +463,7 @@ impl Panel {
         Self {
             job: None,
             rows: Vec::new(),
-            last: Instant::now(),
+            last: None,
             sort,
             scroll: Default::default(),
             selection: None,
@@ -454,6 +514,17 @@ impl Panel {
     pub fn find_pid(&self, pid: u32) -> Option<&Row> {
         self.rows.iter().find(|r| r.pid == pid)
     }
+    pub fn reset_baseline(&mut self, paused: bool) {
+        // Drop the receiver before the next request. A late notification can only
+        // poll the new job, never install a pre-pause snapshot as its baseline.
+        self.job = None;
+        self.last = None;
+        if !paused {
+            for r in &mut self.rows {
+                r.values = [f64::NAN, r.values[1], f64::NAN, f64::NAN];
+            }
+        }
+    }
     pub fn request(&mut self, hwnd: HWND) {
         if self.job.is_none() {
             self.job = crate::workers::Job::start(hwnd, crate::workers::PROCESSES, || {
@@ -481,22 +552,33 @@ impl Panel {
         let Some(mut rows) = rows else {
             self.error = true;
             self.rows.clear();
+            self.last = None;
             return;
         };
         self.error = false;
-        let dt = now.duration_since(self.last).as_secs_f64().max(0.001);
+        let dt = self
+            .last
+            .and_then(|last| now.checked_duration_since(last))
+            .map(|duration| duration.as_secs_f64())
+            .filter(|dt| *dt > 0.);
         let cores = unsafe { GetActiveProcessorCount(0xffff) }.max(1) as f64;
         let old: HashMap<_, _> = self.rows.iter().map(|r| ((r.pid, r.born), r)).collect();
         for r in &mut rows {
-            if let Some(v) = old.get(&(r.pid, r.born)) {
-                r.values[0] =
-                    (r.cpu.saturating_sub(v.cpu) as f64 / (dt * 100000. * cores)).min(100.);
-                r.values[2] = r.read.saturating_sub(v.read) as f64 / dt;
-                r.values[3] = r.write.saturating_sub(v.write) as f64 / dt;
+            r.values = [f64::NAN, r.values[1], f64::NAN, f64::NAN];
+            if let (Some(dt), Some(v)) = (dt, old.get(&(r.pid, r.born))) {
+                if let Some(cpu) = r.cpu.checked_sub(v.cpu) {
+                    r.values[0] = (cpu as f64 / (dt * 100000. * cores)).min(100.);
+                }
+                if let Some(read) = r.read.checked_sub(v.read) {
+                    r.values[2] = read as f64 / dt;
+                }
+                if let Some(write) = r.write.checked_sub(v.write) {
+                    r.values[3] = write as f64 / dt;
+                }
             }
         }
         self.rows = rows;
-        self.last = now;
+        self.last = Some(now);
         self.order();
     }
     pub fn order(&mut self) {
@@ -682,7 +764,9 @@ impl Panel {
             } else {
                 for i in 0..4 {
                     let v = row.values[i];
-                    let t = if i == 1 {
+                    let t = if !v.is_finite() {
+                        "—".into()
+                    } else if i == 1 {
                         if v >= GIB {
                             format!("{:.2} GiB", v / GIB)
                         } else {

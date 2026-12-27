@@ -29,8 +29,16 @@ fn nearest(data: &History, end: usize, span: f64, x: f32, metric: usize) -> Opti
         Err(i) => {
             let before = when.duration_since(data[i - 1].tick).as_secs_f64();
             let after = data[i].tick.duration_since(when).as_secs_f64();
-            // Never snap across a pause or a missing segment.
-            if data[i].gap && before.min(after) > span / f64::from(WIDTH) * 0.55 {
+            // Only snap along a segment that the chart actually draws. An isolated
+            // sample remains selectable near its marker, even at a slow cadence.
+            let prev = &data[i - 1];
+            let next = &data[i];
+            let broken = next.gap
+                || right.duration_since(prev.tick).as_secs_f64() > span
+                || !prev.value(metric).is_finite()
+                || !next.value(metric).is_finite()
+                || (metric == 4 && !prev.same_gpu_source(next));
+            if broken && before.min(after) > span / f64::from(WIDTH) * 4. {
                 return None;
             }
             if before < after {
@@ -216,6 +224,26 @@ mod tests {
         a.data.drain(..3);
         a.validate_pin();
         assert!(a.pin.is_none());
+    }
+    #[test]
+    fn isolated_point_does_not_claim_empty_time_or_another_adapter() {
+        let mut a = fixture();
+        a.data.truncate(2);
+        a.data[1].tick = a.data[0].tick + Duration::from_millis(60_200);
+        assert_eq!(a.point_at(LEFT + WIDTH - 1., 60.), Some(1));
+        assert_eq!(a.point_at(LEFT + WIDTH - 120., 60.), None);
+        a.range = 1;
+        assert_eq!(a.point_at(LEFT + WIDTH - 120., 300.), Some(0));
+        a.data[0].used = f64::NAN;
+        assert_eq!(a.point_at(LEFT + WIDTH - 30., 300.), None);
+        a.selected = 4;
+        for s in &mut a.data {
+            s.gpu_enabled = true;
+            s.gpu = 0.;
+        }
+        a.data[0].gpu_windows = true;
+        assert_eq!(a.point_at(LEFT + WIDTH - 30., 300.), None);
+        assert_eq!(a.point_at(LEFT + WIDTH, 300.), Some(1));
     }
     #[test]
     fn missing_values_are_not_zero_or_peak_candidates() {

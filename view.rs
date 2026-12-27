@@ -270,6 +270,17 @@ impl App {
         } else {
             None
         };
+        // GDI+ needs two points for a polyline. Keep an isolated historical
+        // observation visible, without drawing through pauses or source changes.
+        let draw_segment = |segment: &[(f32, f32)]| {
+            if let &[(px, py)] = segment {
+                if px < x + w {
+                    c.dot(px, py, if large { 3.3 } else { 1.7 }, col);
+                }
+            } else {
+                c.plot(segment, if large { 2.15 } else { 1.55 }, col, fill);
+            }
+        };
         let mut newer = None;
         for s in self.data.iter().take(last_idx + 1).rev() {
             let age = end.duration_since(s.tick).as_secs_f64();
@@ -287,7 +298,7 @@ impl App {
                 || gap
                 || (i == 4 && newer.is_some_and(|next| !s.same_gpu_source(next)))
             {
-                c.plot(&path, if large { 2.15 } else { 1.55 }, col, fill);
+                draw_segment(&path);
                 path.clear();
             }
             newer = Some(s);
@@ -304,7 +315,7 @@ impl App {
                 tip = Some((p.0, p.1, s));
             }
         }
-        c.plot(&path, if large { 2.15 } else { 1.55 }, col, fill);
+        draw_segment(&path);
         // Read the endpoint directly. Cloning a full hardware snapshot per
         // sparkline also duplicates all per-core rows during every animation frame.
         let last = &self.data[last_idx];
@@ -1169,7 +1180,22 @@ impl App {
             } else if current.value.is_none() {
                 current.status.reason().to_owned()
             } else if n == 1 {
-                "已收到首条读数，等待下一次采样".to_owned()
+                if self.range == 0
+                    && self.interval >= 30_000
+                    && self
+                        .data
+                        .iter()
+                        .rev()
+                        .skip_while(|p| end.tick.duration_since(p.tick).as_secs_f64() <= span)
+                        .take_while(|p| end.tick.duration_since(p.tick).as_secs() <= RANGES[1])
+                        .any(|p| p.value(i).is_finite())
+                {
+                    "当前仅有一个采样点，切到 5 分钟查看更长趋势".to_owned()
+                } else if self.paused {
+                    "当前仅有一个采样点，继续采样后可查看趋势".to_owned()
+                } else {
+                    "当前仅有一个采样点，等待下一次采样".to_owned()
+                }
             } else {
                 if span < RANGES[self.range] as f64 {
                     format!(
