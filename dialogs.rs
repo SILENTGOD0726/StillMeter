@@ -264,7 +264,19 @@ impl Dialog {
                     188.,
                     12.5,
                     if ok { BLUE } else { 0x915120 },
-                    if ok { "有效" } else { r.status.reason() },
+                    if i == 4 && !ok {
+                        match r.status {
+                            crate::monitor::Status::Disabled if pin.is_some() => "当时未开启",
+                            crate::monitor::Status::Disabled => "监控已关闭",
+                            _ if pin.is_some() => "所选时刻无读数",
+                            _ if app.paused => "已暂停，继续后再读取",
+                            crate::monitor::Status::Loading => "等待首组读数",
+                            crate::monitor::Status::Stale => "读数已过期，等待刷新",
+                            _ => "暂未收到读数，将自动重试",
+                        }
+                    } else {
+                        r.status.reason()
+                    },
                 );
                 c.rect(190., y + 23., 620., 1., 0., LINE);
             }
@@ -284,14 +296,18 @@ impl Dialog {
                 622.,
                 13.,
                 MUTE,
-                if s.gpu_windows {
+                if pin.is_some() && s.reading(4).value.is_none() {
+                    "所选时刻没有显卡读数。切换到其他时刻，或返回实时监控查看当前状态。"
+                } else if s.reading(4).status == crate::monitor::Status::Disabled {
+                    "GPU 监控已关闭。需要查看显卡负载时，点左侧 GPU 再开启。"
+                } else if app.paused && s.reading(4).value.is_none() {
+                    "采样已暂停。点击底栏的「继续」后，系统会重新读取显卡数据。"
+                } else if s.gpu_windows {
                     "专用显存和共享显存按同一张卡匹配。共享显存来自系统内存，缺少计数器时留空。"
                 } else if s.gpu_enabled {
                     "显卡温度、功耗和显存由 NVIDIA 驱动提供，未报告的指标留空。"
-                } else if s.reading(4).status == crate::monitor::Status::Disabled {
-                    "GPU 监控已关闭。需要查看显卡负载时，点左侧 GPU 再开启。"
                 } else {
-                    "暂未读到 GPU 数据。请检查显卡驱动，其他项目仍可使用。"
+                    "若长时间没有显卡读数，请检查系统性能计数器和显卡驱动。其他监控项目仍可使用。"
                 },
             );
             return;

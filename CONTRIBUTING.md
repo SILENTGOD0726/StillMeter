@@ -137,3 +137,13 @@ cargo build --locked --offline --release --example gpu_check
 第一项模拟显示配置变化，验证旧结果被丢弃、后台采样可以继续。第二项需要可用的 NVIDIA 驱动和 Windows GPU 计数器，模拟驱动接口延迟就绪。独立检测工具的操作和报告范围见 [GPU-CHECK.txt](qa/GPU-CHECK.txt)。请分别在待测核显、独显上运行视频或游戏，确认报告中该卡有匹配样本。未匹配的设备不能判为不支持。
 
 真机复核时将主窗放在 150% 缩放的屏幕 A，侧窗放在 100% 的屏幕 B。从侧窗分别返回主窗、打开内存管理，确认位置和点击区域均回到 A。交换两屏左右位置再测。主窗最小化后断开原屏，恢复时检查四边都在工作区内，关闭按钮和最外侧拖角均可操作。动画开、关各测一次。记录屏幕排列和缩放，区分模拟消息与物理拔插。
+
+### 暂停、缺少读数与历史回看
+
+```powershell
+cargo test --locked --offline gpu_history
+cargo test --locked --offline missing_gpu_actions
+cargo test --locked --offline gpu_empty_views -- --ignored --nocapture
+```
+
+最后一项在 build/v3 生成显卡未提供读数、暂停、传感器、来源与关闭后回看的截图。缺失读数与实测 0% 必须能区分，空白图表区域不能触发关闭监控。用打包版再走一遍「暂停 → 关闭显卡监控 → 定位 CPU 峰值 → 切到 GPU → 返回最新 → 重新开启 → 继续」。核对同一时刻的来源和显存，恢复前不应出现旧的实时读数。

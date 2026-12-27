@@ -587,6 +587,21 @@ impl App {
                     },
                 ),
             ],
+            2 if !self.monitor.enabled() => vec![("监控未开启", "返回主窗开启".into())],
+            2 if s.reading(4).value.is_none() => vec![
+                ("显卡负载", "—".into()),
+                (
+                    "采样状态",
+                    if self.paused {
+                        "已暂停"
+                    } else if s.reading(4).status == crate::monitor::Status::Loading {
+                        "等待首组读数"
+                    } else {
+                        "将自动重试"
+                    }
+                    .into(),
+                ),
+            ],
             2 if s.gpu_windows => vec![
                 ("引擎负载", compact(4, s.value(4))),
                 (
@@ -1000,7 +1015,9 @@ impl App {
             pair_rows(c, x + 13., y + 47., 194., 21., &rows, false);
             if i == 2 && self.monitor.enabled() {
                 let fan = label_measure(sample.fan_pct, 0, "%");
-                let note = if sample.gpu_windows {
+                let note = if sample.reading(4).value.is_none() {
+                    "暂无读数".into()
+                } else if sample.gpu_windows {
                     "Windows GPU 引擎".into()
                 } else if sample.fan_pct.is_finite() {
                     format!("风扇目标 {fan}")
@@ -1130,11 +1147,8 @@ impl App {
             if self.dock_config.groups & (1 << i) == 0 {
                 continue;
             }
-            let mut rows = self.sensor_group(i, &sample);
+            let rows = self.sensor_group(i, &sample);
             let enabled = i != 2 || self.monitor.enabled();
-            if !enabled {
-                rows[0] = ("监控未开启", "返回主窗开启".into());
-            }
             let height = if i < 3 { 120. } else { 76. };
             let metric = [0, 1, 4, 2, 3][i];
             let color = if enabled { PALETTE[metric] } else { MUTE };

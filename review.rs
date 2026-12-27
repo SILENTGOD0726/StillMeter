@@ -52,6 +52,16 @@ fn nearest(data: &History, end: usize, span: f64, x: f32, metric: usize) -> Opti
 }
 
 impl App {
+    // Live GPU page only. A missing reading must not hide an earlier valid zero.
+    pub fn has_gpu_history(&self) -> bool {
+        let end = self.data.back().unwrap().tick;
+        let span = self.plot_span();
+        self.data
+            .iter()
+            .rev()
+            .take_while(|s| end.duration_since(s.tick).as_secs_f64() <= span)
+            .any(|s| s.reading(4).value.is_some())
+    }
     pub fn review_sample(&self) -> Option<&Sample> {
         let pin = self.pin?;
         if self.drawer() || self.docked || self.mini || self.route().tab != 0 {

@@ -32,6 +32,7 @@ pub struct Sample {
     expired: bool,
     warming: bool,
     pub gpu_enabled: bool,
+    gpu_pending: bool,
     gpu_requested: bool,
     pub gpu_windows: bool,
     unique_nvml: bool,
@@ -172,6 +173,9 @@ impl Sample {
         }
     }
     pub fn gpu_label(&self) -> &str {
+        if !self.gpu_enabled {
+            return "GPU";
+        }
         self.gpu_name.as_deref().unwrap_or(if self.gpu_windows {
             "Windows GPU 引擎"
         } else {
@@ -241,6 +245,7 @@ impl Sample {
                 "B/s",
                 self.network_status,
             ),
+            4 if self.gpu_pending => (f64::NAN, "GPU", "%", Status::Loading),
             4 if self.gpu_enabled && self.gpu_windows => (
                 percentage(self.gpu),
                 "Windows GPU Engine",
@@ -761,6 +766,7 @@ pub struct Monitor {
     native: crate::windows_cpu::Source,
     pub background: Option<crate::workers::Sampler>,
     gpu_requested: bool,
+    gpu_since: Option<Instant>,
     gpu: Option<Gpu>,
     retry_gpu: Option<Instant>,
     adapters: crate::adapters::Inventory,
@@ -781,6 +787,7 @@ impl Monitor {
             native: crate::windows_cpu::Source::new(),
             background: None,
             gpu_requested: false,
+            gpu_since: None,
             gpu: None,
             retry_gpu: None,
             adapters: Default::default(),
@@ -790,14 +797,18 @@ impl Monitor {
             win_gpu: None,
         }
     }
+    // UI and preferences reflect user intent, even when all drivers are missing.
     pub fn enabled(&self) -> bool {
-        if self.background.is_some() {
-            return self.gpu_requested;
-        }
+        self.gpu_requested
+    }
+    fn gpu_available(&self) -> bool {
         self.gpu.is_some() || self.win_gpu.is_some()
     }
-    pub fn gpu_requested(&self) -> bool {
-        self.gpu_requested
+    #[cfg(test)]
+    pub fn simulate_missing_gpu(&mut self) {
+        self.set_gpu(false);
+        self.gpu_requested = true;
+        self.retry_gpu = Some(Instant::now());
     }
     pub fn toggle_gpu(&mut self) -> bool {
         self.set_gpu(!self.enabled())
@@ -811,10 +822,13 @@ impl Monitor {
         self.win_gpu = Some(crate::windows_cpu::GpuCounters::open().expect("WDDM counters"));
     }
     pub fn set_gpu(&mut self, requested: bool) -> bool {
+        if self.gpu_requested != requested {
+            self.gpu_since = requested.then(Instant::now);
+        }
         self.gpu_requested = requested;
         self.retry_gpu = None;
         if let Some(worker) = &mut self.background {
-            worker.reset();
+            worker.devices_changed();
             return true;
         }
         self.gpu = None;
@@ -837,10 +851,10 @@ impl Monitor {
         if self.use_windows {
             self.win_gpu = crate::windows_cpu::GpuCounters::open();
         }
-        if !self.enabled() || (self.use_windows && self.win_gpu.is_none()) {
+        if !self.gpu_available() || (self.use_windows && self.win_gpu.is_none()) {
             self.retry_gpu = Some(Instant::now());
         }
-        self.enabled()
+        self.gpu_available()
     }
     fn gpu_values(&mut self) -> ([f64; 8], Option<crate::windows_cpu::GpuMemory>) {
         if !self.gpu_requested {
@@ -925,24 +939,11 @@ impl Monitor {
     // Mask stale data on a display copy only. CSV and chart history keep the original observations.
     pub fn display(&self, sample: &Sample, paused: bool) -> Sample {
         let mut s = sample.clone();
-        if paused {
-            return s;
-        }
-        s.expired = s.tick.elapsed().as_millis() > u128::from(s.period_ms) * 3 + 1000;
-        if s.expired {
-            s.read = f64::NAN;
-            s.write = f64::NAN;
-            s.down = f64::NAN;
-            s.up = f64::NAN;
-            s.used = f64::NAN;
-            s.total = f64::NAN;
-            s.pages_in = f64::NAN;
-            s.pages_out = f64::NAN;
-            s.pagefile_pct = f64::NAN;
-            s.native = Default::default();
-        }
-        if !self.enabled() || s.expired {
-            s.gpu_enabled &= self.enabled();
+        s.gpu_pending = self.enabled()
+            && (!s.gpu_requested || self.gpu_since.is_some_and(|since| sample.tick < since));
+        s.expired = !paused && s.tick.elapsed().as_millis() > u128::from(s.period_ms) * 3 + 1000;
+        if !self.enabled() || s.expired || s.gpu_pending {
+            s.gpu_enabled &= self.enabled() && !s.gpu_pending;
             s.gpu_requested = self.gpu_requested;
             s.gpu = f64::NAN;
             s.temp = f64::NAN;
@@ -955,6 +956,21 @@ impl Monitor {
             s.gpu_key = None;
             s.fan_pct = f64::NAN;
             s.vram_total = f64::NAN;
+        }
+        if paused {
+            return s;
+        }
+        if s.expired {
+            s.read = f64::NAN;
+            s.write = f64::NAN;
+            s.down = f64::NAN;
+            s.up = f64::NAN;
+            s.used = f64::NAN;
+            s.total = f64::NAN;
+            s.pages_in = f64::NAN;
+            s.pages_out = f64::NAN;
+            s.pagefile_pct = f64::NAN;
+            s.native = Default::default();
         }
         if let Some(source) = &self.channels {
             if let Err(reason) = source.latest() {
@@ -1093,7 +1109,8 @@ impl Monitor {
                 period_ms,
                 expired: false,
                 warming,
-                gpu_enabled: self.enabled(),
+                gpu_enabled: self.gpu_available(),
+                gpu_pending: false,
                 gpu_requested: self.gpu_requested,
                 gpu_windows: windows_memory.is_some(),
                 unique_nvml: self.gpu.as_ref().is_some_and(|g| g.count == Some(1)),

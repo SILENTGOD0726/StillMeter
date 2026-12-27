@@ -43,7 +43,7 @@ struct Request {
 }
 pub struct Sampler {
     tx: SyncSender<Request>,
-    rx: Receiver<(u64, Sample)>,
+    rx: Receiver<(u64, u64, Sample)>,
     busy: bool,
     epoch: u64,
     display_epoch: u64,
@@ -65,13 +65,13 @@ impl Sampler {
                         ranking = Default::default();
                         epoch = Some(r.epoch);
                     }
-                    if r.gpu != m.gpu_requested() || display_epoch != r.display_epoch {
+                    if r.gpu != m.enabled() || display_epoch != r.display_epoch {
                         display_epoch = r.display_epoch;
                         m.set_gpu(r.gpu);
                     }
                     let mut frame = m.sample_at(r.period);
                     ranking.sample(&mut frame);
-                    if results.send((r.epoch, frame)).is_err() {
+                    if results.send((r.epoch, r.display_epoch, frame)).is_err() {
                         break;
                     }
                     unsafe {
@@ -89,8 +89,8 @@ impl Sampler {
         })
     }
     pub fn devices_changed(&mut self) {
+        // Discard in-flight frames without resetting CPU, disk, network or process baselines.
         self.display_epoch = self.display_epoch.wrapping_add(1);
-        self.reset();
     }
     pub fn reset(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
@@ -111,7 +111,7 @@ impl Sampler {
         }
     }
     pub fn take(&mut self) -> Option<Sample> {
-        let (epoch, frame) = match self.rx.try_recv() {
+        let (epoch, display_epoch, frame) = match self.rx.try_recv() {
             Ok(pair) => pair,
             Err(mpsc::TryRecvError::Empty) => return None,
             Err(mpsc::TryRecvError::Disconnected) => {
@@ -123,7 +123,7 @@ impl Sampler {
             }
         };
         self.busy = false;
-        (epoch == self.epoch).then_some(frame)
+        (epoch == self.epoch && display_epoch == self.display_epoch).then_some(frame)
     }
 }
 

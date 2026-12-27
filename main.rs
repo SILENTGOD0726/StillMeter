@@ -371,11 +371,7 @@ impl App {
                     NONE
                 };
             }
-            if self.pin.is_some()
-                && (self.selected != 4 || self.monitor.enabled())
-                && (602..=755).contains(&x)
-                && (530..=565).contains(&y)
-            {
+            if self.pin.is_some() && (602..=755).contains(&x) && (530..=565).contains(&y) {
                 return AT_TIME;
             }
             if self.pin.is_some() && (596..=725).contains(&x) && (97..=141).contains(&y) {
@@ -389,15 +385,20 @@ impl App {
                 return CPU_DETAIL;
             }
             if self.selected == 4 {
-                if !self.monitor.enabled() {
+                if !self.monitor.enabled() && self.review_sample().is_none() {
                     return if (320..=484).contains(&x) && (411..=455).contains(&y) {
                         GPU
                     } else {
                         NONE
                     };
                 }
-                if (478..=597).contains(&x) && (207..=256).contains(&y) {
-                    return GPU;
+                if self.review_sample().is_none() && (180..=566).contains(&y) {
+                    if matches!(hit(false, x, y), PLOT | PEAK) && !self.has_gpu_history() {
+                        return NONE;
+                    }
+                    if (478..=597).contains(&x) && (207..=256).contains(&y) {
+                        return GPU;
+                    }
                 }
             }
         }
@@ -1413,6 +1414,7 @@ unsafe fn action(hwnd: HWND, id: usize) {
             } else {
                 a.monitor.reset();
                 a.gap = true;
+                a.monitor.request(hwnd, a.interval);
                 SetTimer(hwnd, 1, a.interval, None);
             }
         }),
@@ -1434,20 +1436,12 @@ unsafe fn action(hwnd: HWND, id: usize) {
             }
         }),
         SAVE => export(hwnd, false),
-        GPU => {
-            let ok = app(|a| {
-                let ok = a.monitor.toggle_gpu();
+        GPU => app(|a| {
+            a.monitor.toggle_gpu();
+            if !a.paused {
                 a.monitor.request(hwnd, a.interval);
-                ok
-            });
-            if !ok {
-                notify(
-                    hwnd,
-                    "未找到可用的显卡驱动或 Windows GPU 引擎计数器。",
-                    true,
-                );
             }
-        }
+        }),
         _ => return,
     }
     app(|a| {
@@ -1691,7 +1685,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 let count=monitors().len();
                 app(|a|{
                     a.sync_screens(count);
-                    if a.monitor.gpu_requested(){
+                    if a.monitor.enabled(){
                         a.monitor.devices_changed();
                         if !a.paused {a.monitor.request(hwnd,a.interval);}
                     }

@@ -455,7 +455,7 @@ impl App {
             if !chosen && heat > 0. {
                 c.rect(13., y + 5., 207., 71., 14., tint(0xeff4f5, 0xdbe9e8, heat));
             }
-            let disabled = j == 4 && !self.monitor.enabled();
+            let disabled = j == 4 && s.reading(4).status == Status::Disabled;
             let col = if disabled { MUTE } else { PALETTE[j] };
             metric_icon(c, j, 29., y + 19. - heat * 1.6, col);
             c.text(
@@ -469,7 +469,12 @@ impl App {
                 0,
             );
             let v = if disabled {
-                "未开启".into()
+                if self.review_sample().is_some() {
+                    "当时未开启"
+                } else {
+                    "未开启"
+                }
+                .into()
             } else {
                 compact(j, s.value(j))
             };
@@ -886,20 +891,21 @@ impl App {
         };
         let info = match i {
             1 => format!("{info}    ·    {}", self.ram.rate()),
-            4 if !self.monitor.enabled() => "监控已关闭".into(),
-            4 if reviewing.is_some() && (!s.gpu_enabled || !s.gpu.is_finite()) => {
+            4 if reviewing.is_some() && s.reading(4).status == Status::Disabled => {
+                "所选时刻未开启 GPU 监控".into()
+            }
+            4 if reviewing.is_some() && s.reading(4).value.is_none() => {
                 "所选时刻没有显卡读数".into()
             }
-            4 if self.paused && (!s.gpu_enabled || !s.gpu.is_finite()) => {
+            4 if reviewing.is_none() && !self.monitor.enabled() => "监控已关闭".into(),
+            4 if self.paused && s.reading(4).value.is_none() => {
                 "采样已暂停，继续后将重新读取显卡数据".into()
             }
-            4 if !s.gpu_enabled || !s.gpu.is_finite() => {
-                "暂时读不到 GPU 负载，稍后会自动重试。其他指标仍在记录。".into()
-            }
-            4 if self.monitor.enabled() && s.gpu_windows => {
-                format!("{info}  ·  Windows 最忙引擎  ·  同卡显存")
-            }
-            4 if self.monitor.enabled() => format!(
+            4 if s.reading(4).status == Status::Loading => "正在读取显卡数据".into(),
+            4 if s.reading(4).value.is_none() => "GPU 监控已开启，其他指标仍在记录。".into(),
+            4 if s.gpu_windows && s.gpu_name.is_none() => "Windows 最忙引擎  ·  同卡显存".into(),
+            4 if s.gpu_windows => format!("{info}  ·  Windows 最忙引擎  ·  同卡显存"),
+            4 => format!(
                 "{info}    ·    核心 {}    ·    显存 {}",
                 crate::tools_view::mhz(s.gpu_mhz),
                 crate::tools_view::mhz(s.gpu_mem_mhz)
@@ -907,7 +913,9 @@ impl App {
             _ => info.to_owned(),
         };
         c.label(273., 157., 682., 14., MUTE, &info);
-        self.time_picker(c);
+        if i != 4 || self.monitor.enabled() || reviewing.is_some() {
+            self.time_picker(c);
+        }
         if reviewing.is_some() {
             c.rect(446., 100., 277., 38., 11., 0xe6f3ef);
             c.text(
@@ -941,7 +949,7 @@ impl App {
                 },
             );
         }
-        if i == 4 && !self.monitor.enabled() {
+        if i == 4 && reviewing.is_none() && !self.monitor.enabled() {
             c.rect(273., 202., 686., 315., 20., 0xe8f1eb);
             identity::mark(c, 320., 261., 1.5, BLUE);
             c.text(320., 324., 520., 23., true, INK, "按需监控显卡", 0);
@@ -983,6 +991,25 @@ impl App {
                     strongest = strongest.max(a.read.max(a.write));
                 }
             }
+        }
+        if i == 4 && n == 0 && reviewing.is_none() {
+            let (title, detail) = if self.paused {
+                ("采样已暂停", "点击底栏的「继续」，即可重新读取显卡负载。")
+            } else if s.reading(4).status == Status::Loading {
+                ("等待首组读数", "采样完成后，负载曲线会自动显示在这里。")
+            } else {
+                (
+                    "系统或驱动暂未提供显卡读数",
+                    "StillMeter 会自动重试。你可以在底栏查看「读数来源」。",
+                )
+            };
+            c.text(269., 222., 180., 42., true, MUTE, "—", 0);
+            c.label(485., 235., 135., 14., BLUE, "关闭监控");
+            c.rect(273., 283., 686., 216., 16., 0xeff4f5);
+            metric_icon(c, 4, 313., 320., BLUE);
+            c.text(312., 374., 585., 21., true, INK, title, 0);
+            c.label(312., 416., 620., 15., MUTE, detail);
+            return;
         }
         let ceiling = bound(i, if i == 2 { strongest } else { peak });
         let (num, unit) = val(i, s.value(i));
@@ -1055,7 +1082,7 @@ impl App {
             }
             c.text(x, 236., 154., 21., true, INK, v, 0);
         }
-        if i == 4 {
+        if i == 4 && reviewing.is_none() {
             c.label(485., 235., 135., 14., BLUE, "关闭监控");
         }
         for j in 0..=4 {

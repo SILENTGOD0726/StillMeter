@@ -100,7 +100,7 @@ impl Prefs {
         let file = location()?;
         std::fs::create_dir_all(file.parent().unwrap())?;
         let mut text=format!("welcomed=true\nx={}\ny={}\nscale={}\nmini={}\ngpu={}\ncustom={}\ninterval={}\nmetric={}\nrange={}\n",
-            a.position.0,a.position.1,(a.zoom*100.).round(),a.mini,a.monitor.gpu_requested(),a.custom,a.last_custom,a.selected,a.range);
+            a.position.0,a.position.1,(a.zoom*100.).round(),a.mini,a.monitor.enabled(),a.custom,a.last_custom,a.selected,a.range);
         use std::fmt::Write;
         writeln!(text, "mahm_channels={}", a.monitor.channels_enabled()).unwrap();
         writeln!(

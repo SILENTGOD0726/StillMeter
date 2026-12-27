@@ -270,7 +270,7 @@ fn live_tools() {
         app(|a| {
             a.restore();
             assert!(a.welcome.is_none() && a.dialog.is_none());
-            assert!(a.monitor.gpu_requested());
+            assert!(a.monitor.enabled());
         });
         sleep(Duration::from_millis(1100));
         send(WM_TIMER, 1, 0);
@@ -1293,6 +1293,9 @@ fn windows_no_frame_timeout_and_reconnect() {
     assert!(!meter.active());
 }
 
+#[path = "qa/gpu_history.rs"]
+mod gpu_history;
+
 #[path = "qa/restricted.rs"]
 mod restricted;
 
@@ -1447,6 +1450,7 @@ fn live_display_change() {
     let second = next(&mut worker);
     assert!(second.tick > first.tick);
     assert!(second.value(1).is_finite());
+    assert_ne!(second.reading(0).status, crate::monitor::Status::Loading);
     println!(
         "After display refresh: {} / {} / {:.1}%",
         second.gpu_label(),
@@ -1463,5 +1467,71 @@ fn live_display_change() {
         }
         assert!(start.elapsed().as_secs() < 10);
         sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn missing_gpu_actions_avoid_invisible_controls() {
+    let mut a = App::new();
+    a.ephemeral = true;
+    a.selected = 4;
+    a.monitor.simulate_missing_gpu();
+    push(&mut a.data, a.monitor.sample());
+    assert!(a.monitor.enabled());
+    assert!(!a.has_gpu_history());
+    let hit = |a: &App, x: f32, y: f32| {
+        let (sx, sy) = a.axes();
+        a.target(((x * sx).round() as isize) | (((y * sy).round() as isize) << 16))
+    };
+    assert_eq!(hit(&a, 500., 605.), READ_SOURCES);
+    assert_eq!(hit(&a, 523., 410.), NONE);
+    assert_eq!(hit(&a, 522., 224.), GPU);
+    assert_eq!(hit(&a, 848., 549.), NONE);
+    assert_eq!(hit(&a, 702., 355.), NONE);
+    assert_eq!(hit(&a, 765., 602.), PAUSE);
+    a.monitor.toggle_gpu();
+    assert!(!a.monitor.enabled());
+    assert_eq!(hit(&a, 390., 435.), GPU);
+    assert_eq!(hit(&a, 378., 410.), NONE);
+}
+
+#[test]
+#[ignore = "render GPU states without requiring graphics counters"]
+fn gpu_empty_views() {
+    unsafe {
+        std::fs::create_dir_all("build/v3").unwrap();
+        let mut token = 0;
+        let mut input: GdiplusStartupInput = zeroed();
+        input.GdiplusVersion = 1;
+        assert_eq!(GdiplusStartup(&mut token, &input, null_mut()), 0);
+        let mut a = App::new();
+        a.ephemeral = true;
+        a.scale = 1.;
+        a.dpi = 1.;
+        a.selected = 4;
+        a.monitor.simulate_missing_gpu();
+        push(&mut a.data, a.monitor.sample());
+        capture_to(&a, "build/v3/gpu-empty.png");
+        a.dialog = Some(Dialog::Sources);
+        capture_to(&a, "build/v3/gpu-empty-sources.png");
+        a.dialog = None;
+        a.tools_page = SENSOR_TAB;
+        capture_to(&a, "build/v3/gpu-empty-sensors.png");
+        a.tools_page = 0;
+        a.paused = true;
+        capture_to(&a, "build/v3/gpu-empty-paused.png");
+        let s = a.data.back_mut().unwrap();
+        s.gpu_enabled = true;
+        s.gpu_windows = true;
+        s.gpu = 0.;
+        s.windows_memory.dedicated = Some(384. * MIB);
+        a.monitor.toggle_gpu();
+        a.peak();
+        assert_eq!(a.review_sample().unwrap().value(4), 0.);
+        capture_to(&a, "build/v3/gpu-off-review.png");
+        a.pin = None;
+        capture_to(&a, "build/v3/gpu-off.png");
+        drop(a);
+        GdiplusShutdown(token);
     }
 }
