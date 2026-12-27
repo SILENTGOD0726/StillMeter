@@ -277,7 +277,15 @@ impl Dialog {
                 622.,
                 13.,
                 MUTE,
-                "Windows GPU 引擎只提供负载。温度、功耗和显存取决于显卡驱动。",
+                if s.gpu_windows {
+                    "专用显存和共享显存按同一张卡匹配。共享显存来自系统内存，缺少计数器时留空。"
+                } else if s.gpu_enabled {
+                    "显卡温度、功耗和显存由 NVIDIA 驱动提供，未报告的指标留空。"
+                } else if s.reading(4).status == crate::monitor::Status::Disabled {
+                    "GPU 监控已关闭。需要查看显卡负载时，点左侧 GPU 再开启。"
+                } else {
+                    "暂未读到 GPU 数据。请检查显卡驱动，其他项目仍可使用。"
+                },
             );
             return;
         }

@@ -1,6 +1,12 @@
 //! Windows PDH instance numbers identify logical processors, not physical cores.
 //! Keep relative performance and ACPI zones separate from hardware MHz and CPU °C.
-use std::{collections::BTreeMap, mem::size_of, ptr::null, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    mem::size_of,
+    ptr::null,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use windows_sys::{core::w, Win32::System::Performance::*};
 
 pub type Id = (u16, u16);
@@ -52,6 +58,7 @@ pub struct Source {
     thermal: isize,
     buffer: Vec<u64>,
     primed: bool,
+    missing_since: Option<Instant>,
 }
 impl Source {
     pub fn new() -> Self {
@@ -144,6 +151,31 @@ impl Source {
         }
     }
     pub fn sample(&mut self, warming: bool) -> Frame {
+        let now = Instant::now();
+        if self.retry_due(now) {
+            let next = Self::new();
+            if next.query != 0 && (next.load != 0 || next.performance != 0) {
+                *self = next;
+            }
+            self.missing_since = Some(now);
+        }
+        let data = self.read(warming);
+        if data
+            .rows
+            .iter()
+            .any(|r| r.load.is_some() || r.performance.is_some())
+        {
+            self.missing_since = None;
+        } else if !self.primed || !warming {
+            self.missing_since.get_or_insert(now);
+        }
+        data
+    }
+    fn retry_due(&self, now: Instant) -> bool {
+        self.missing_since
+            .is_some_and(|t| now.saturating_duration_since(t) >= Duration::from_secs(30))
+    }
+    fn read(&mut self, warming: bool) -> Frame {
         let ready = self.primed && !warming;
         self.primed = self.query != 0 && unsafe { PdhCollectQueryData(self.query) } == 0;
         if !self.primed || !ready {
@@ -200,6 +232,18 @@ impl Drop for Source {
 mod tests {
     use super::*;
     #[test]
+    fn missing_cpu_query_backs_off_before_reopening() {
+        let mut broken = Source::default();
+        let first = broken.sample(false);
+        assert!(first.rows.is_empty());
+        let t = broken.missing_since.unwrap();
+        assert!(!broken.retry_due(t + Duration::from_secs(29)));
+        assert!(broken.retry_due(t + Duration::from_secs(30)));
+        broken.missing_since = Some(t - Duration::from_secs(31));
+        assert!(broken.sample(false).rows.is_empty());
+        assert!(!broken.retry_due(Instant::now()));
+    }
+    #[test]
     fn native_units_and_instances() {
         assert_eq!(id("1,10"), Some((1, 10)));
         for s in ["0,_Total", "_Total", "0,1,2", "0,-1"] {
@@ -253,23 +297,45 @@ impl Engines {
         }
         *self.0.entry(key.to_owned()).or_default() += value;
     }
-    fn busiest(&self) -> f64 {
-        self.0
-            .values()
-            .copied()
-            .reduce(f64::max)
-            .map(|v| v.min(100.))
-            .unwrap_or(f64::NAN)
+    fn winner(&self) -> Option<(&str, f64)> {
+        let (key, value) = self.0.iter().max_by(|a, b| a.1.total_cmp(b.1))?;
+        let (adapter, _) = key.rsplit_once("_eng_")?;
+        Some((adapter, value.min(100.)))
+    }
+}
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct GpuMemory {
+    pub dedicated: Option<f64>,
+    pub shared: Option<f64>,
+}
+impl GpuMemory {
+    fn record(&mut self, adapter: &str, name: &str, dedicated: bool, value: f64) {
+        if !value.is_finite()
+            || value < 0.
+            || !name
+                .strip_prefix("luid_")
+                .is_some_and(|key| key.eq_ignore_ascii_case(adapter))
+        {
+            return;
+        }
+        if dedicated {
+            self.dedicated = Some(value);
+        } else {
+            self.shared = Some(value);
+        }
     }
 }
 pub struct GpuCounters {
     source: Source,
     engine: isize,
+    dedicated: isize,
+    shared: isize,
 }
 impl GpuCounters {
     pub fn open() -> Option<Self> {
         let mut source = Source::default();
         let mut engine = 0;
+        let (mut dedicated, mut shared) = (0, 0);
         unsafe {
             if PdhOpenQueryW(null(), 0, &mut source.query) != 0
                 || PdhAddEnglishCounterW(
@@ -281,43 +347,71 @@ impl GpuCounters {
             {
                 return None;
             }
+            for (path, handle) in [
+                (
+                    w!("\\GPU Adapter Memory(*)\\Dedicated Usage"),
+                    &mut dedicated,
+                ),
+                (w!("\\GPU Adapter Memory(*)\\Shared Usage"), &mut shared),
+            ] {
+                if PdhAddEnglishCounterW(source.query, path, 0, handle) != 0 {
+                    *handle = 0;
+                }
+            }
             source.primed = PdhCollectQueryData(source.query) == 0;
         }
-        Some(Self { source, engine })
+        Some(Self {
+            source,
+            engine,
+            dedicated,
+            shared,
+        })
     }
-    pub fn load(&mut self) -> f64 {
+    pub fn sample(&mut self) -> (f64, GpuMemory) {
         let ready = self.source.primed;
         self.source.primed = unsafe { PdhCollectQueryData(self.source.query) == 0 };
         if !ready || !self.source.primed {
-            return f64::NAN;
+            return (f64::NAN, GpuMemory::default());
         }
         let mut engines = Engines::default();
         self.source.each(self.engine, |n, v| engines.add(n, v));
-        engines.busiest()
+        let mut mem = GpuMemory::default();
+        let Some((adapter, load)) = engines.winner() else {
+            return (f64::NAN, mem);
+        };
+        self.source
+            .each(self.dedicated, |n, v| mem.record(adapter, n, true, v));
+        self.source
+            .each(self.shared, |n, v| mem.record(adapter, n, false, v));
+        (load, mem)
     }
 }
 #[test]
 fn gpu_busiest_engine_is_not_sum_of_adapters() {
     let mut e = Engines::default();
     e.add("invalid", 45.);
-    assert!(e.busiest().is_nan());
+    assert!(e.winner().is_none());
     e.add("pid_4_luid_0x0_0x1_phys_0_eng_0_engtype_3D", 12.);
     e.add("pid_5_luid_0x0_0x1_phys_0_eng_0_engtype_3D", 20.);
     e.add("pid_5_luid_0x0_0x1_phys_0_eng_1_engtype_Copy", 21.);
     e.add("pid_5_luid_0x0_0x2_phys_0_eng_0_engtype_3D", 19.);
-    assert_eq!(e.busiest(), 32.);
+    assert_eq!(e.winner().unwrap().1, 32.);
 }
 #[test]
 #[ignore = "requires a local WDDM driver"]
 fn live_windows_counters() {
     let mut gpu = GpuCounters::open().unwrap();
-    let mut cpu = Source::new();
-    cpu.sample(true);
+    let mut cpu = Source::default();
+    cpu.missing_since = Some(Instant::now() - Duration::from_secs(31));
+    assert!(cpu.sample(false).rows.is_empty());
+    let mut recovered = false;
     let mut ok = false;
     for _ in 0..4 {
         std::thread::sleep(std::time::Duration::from_millis(500));
-        let load = gpu.load();
+        let (load, memory) = gpu.sample();
+        println!("WDDM memory bytes {:?}", memory);
         let f = cpu.sample(false);
+        recovered |= f.busiest().is_finite();
         println!(
             "WDDM {load}% CPU rows {} reported MHz {:?}",
             f.rows.len(),
@@ -325,5 +419,29 @@ fn live_windows_counters() {
         );
         ok |= (0.0..=100.).contains(&load);
     }
-    assert!(ok);
+    assert!(ok && recovered);
+}
+
+#[test]
+fn windows_memory_is_bound_to_the_same_physical_adapter() {
+    let mut engines = Engines::default();
+    engines.add("pid_1_luid_0x0_0x1_phys_0_eng_0_engtype_3D", 20.);
+    engines.add("pid_2_luid_0x0_0x2_phys_1_eng_0_engtype_Copy", 67.);
+    let (adapter, load) = engines.winner().unwrap();
+    assert_eq!(load, 67.);
+    let mut mem = GpuMemory::default();
+    mem.record(adapter, "luid_0x0_0x1_phys_0", true, 991.);
+    mem.record(adapter, "luid_0x0_0x2_phys_0", true, 992.);
+    mem.record(adapter, "luid_0x0_0x2_phys_1", true, -1.);
+    mem.record(adapter, "luid_0x0_0x2_phys_1", false, f64::NAN);
+    assert_eq!(mem, GpuMemory::default());
+    mem.record(adapter, "luid_0x0_0x2_phys_1", true, 0.);
+    mem.record(adapter, "luid_0x0_0x2_phys_1", false, 65536.);
+    assert_eq!((mem.dedicated, mem.shared), (Some(0.), Some(65536.)));
+    engines.add("pid_3_luid_0x0_0x1_phys_0_eng_0_engtype_3D", 59.);
+    let (next, load) = engines.winner().unwrap();
+    assert_eq!(load, 79.);
+    let mut other = GpuMemory::default();
+    other.record(next, "luid_0x0_0x2_phys_1", true, 256.);
+    assert_eq!(other.dedicated, None);
 }

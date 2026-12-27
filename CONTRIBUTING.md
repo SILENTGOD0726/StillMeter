@@ -108,3 +108,18 @@ cargo test --locked --offline windows_no_frame_timeout_and_reconnect -- --ignore
 ```
 
 首项使用 D3D11 软件渲染并定期延迟，核查收到事件、目标退出、最后一组读数和 PID 身份切换。第二项测量没有画面提交的测试进程，验证 15 秒超时后可立即重新连接。两项均不能替代实际游戏、普通账户和多品牌显卡的验收。权限不足时保持原账户权限，检查失败说明、CPU 峰值入口和常规监控。
+
+### 无外部传感器和受限权限
+
+在 Windows x64 仓库根目录执行。以下测试均不需要登录其他账户或更改系统权限。
+
+```powershell
+New-Item -ItemType Directory -Force build
+cargo test --locked --offline restricted_windows_monitor -- --ignored --nocapture
+cargo test --locked --offline windows_only_dashboard -- --ignored --nocapture
+cargo test --locked --offline live_windows_counters -- --ignored --nocapture
+```
+
+第一项仅启动测试程序自身的受限副本。关闭管理员和性能日志用户组的授权能力，删除非必要特权，核验实际拒绝后同一采样器仍能生成样本、回看排行并在 build 下写入和回读 CSV。仅从父测试启动 limited_child，子测试使用专用退出码确认所有断言均已执行。若本机另有跟踪授权，这一拒绝用例可能不适用。
+
+第二项直接使用 WDDM，要求设备提供 GPU 引擎和至少一项适配器显存计数器。截图输出到 build/v3/windows-gpu.png、windows-sensors.png、windows-sources.png。第三项模拟初始 CPU 查询不可用，提前触发重试，再验证真实 CPU 和 GPU 计数器。三项均在本机执行，其他机型另行验收。

@@ -150,6 +150,15 @@ fn speed(v: f64) -> (String, &'static str) {
         unit,
     )
 }
+pub fn gpu_memory(bytes: Option<f64>) -> String {
+    match bytes {
+        Some(b) if b >= GIB => format!("{:.2} GiB", b / GIB),
+        Some(b) if b >= MIB => format!("{:.1} MiB", b / MIB),
+        Some(b) if b >= 1024. => format!("{:.0} KiB", b / 1024.),
+        Some(b) if b >= 0. => format!("{b:.0} B"),
+        _ => "—".into(),
+    }
+}
 fn number(v: f64) -> String {
     if v.is_finite() {
         format!("{v:.1}")
@@ -831,7 +840,7 @@ impl App {
                 "暂时读不到 GPU 负载，稍后会自动重试。其他指标仍在记录。".into()
             }
             4 if self.monitor.enabled() && s.gpu_windows => {
-                "Windows GPU 引擎  ·  所有适配器中最繁忙的引擎  ·  温度和显存不可用".into()
+                "Windows GPU 引擎  ·  取最繁忙的引擎，显存仅显示对应显卡的已用量".into()
             }
             4 if self.monitor.enabled() => format!(
                 "{info}    ·    核心 {}    ·    显存 {}",
@@ -936,6 +945,10 @@ impl App {
             ],
             2 => [("读取", compact(2, s.read)), ("写入", compact(2, s.write))],
             3 => [("接收", compact(3, s.down)), ("发送", compact(3, s.up))],
+            4 if s.gpu_windows => [
+                ("专用显存", gpu_memory(s.windows_memory.dedicated)),
+                ("共享显存", gpu_memory(s.windows_memory.shared)),
+            ],
             4 => [
                 ("核心温度", format!("{} °C", number(s.temp))),
                 ("已用显存", format!("{} GiB", number(s.vram / GIB))),

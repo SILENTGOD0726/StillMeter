@@ -1252,3 +1252,67 @@ fn windows_no_frame_timeout_and_reconnect() {
     meter.shutdown();
     assert!(!meter.active());
 }
+
+#[path = "qa/restricted.rs"]
+mod restricted;
+
+#[test]
+#[ignore = "requires Windows GPU Engine and GPU Adapter Memory counters"]
+fn windows_only_dashboard() {
+    unsafe {
+        std::fs::create_dir_all("build/v3").unwrap();
+        let mut token = 0;
+        let mut input: GdiplusStartupInput = zeroed();
+        input.GdiplusVersion = 1;
+        assert_eq!(GdiplusStartup(&mut token, &input, null_mut()), 0);
+        let mut a = App::new();
+        a.ephemeral = true;
+        a.scale = 1.;
+        a.dpi = 1.;
+        a.selected = 4;
+        a.interval = 250;
+        a.monitor.windows_only_gpu();
+        for _ in 0..8 {
+            sleep(Duration::from_millis(260));
+            push(&mut a.data, a.monitor.sample_at(250));
+        }
+        let sample = a.current_sample();
+        assert!(
+            sample.gpu_windows
+                && sample.value(4).is_finite()
+                && sample.vram.is_nan()
+                && sample.temp.is_nan()
+        );
+        assert!(
+            sample.windows_memory.dedicated.is_some() || sample.windows_memory.shared.is_some()
+        );
+        assert!(sample.channels.is_err() && sample.measured_core_temp().is_nan());
+        println!(
+            "Windows only GPU load {:.2}% memory {:?}",
+            sample.gpu, sample.windows_memory
+        );
+        capture_to(&a, "build/v3/windows-gpu.png");
+        a.tools_page = SENSOR_TAB;
+        capture_to(&a, "build/v3/windows-sensors.png");
+        a.tools_page = 0;
+        a.dialog = Some(Dialog::Sources);
+        capture_to(&a, "build/v3/windows-sources.png");
+        let mut stale = sample.clone();
+        stale.tick -= Duration::from_secs(6);
+        assert_eq!(
+            a.monitor.display(&stale, false).windows_memory,
+            windows_cpu::GpuMemory::default()
+        );
+        assert_eq!(
+            a.monitor.display(&stale, true).windows_memory,
+            sample.windows_memory
+        );
+        a.monitor.set_gpu(false);
+        assert_eq!(
+            a.current_sample().windows_memory,
+            windows_cpu::GpuMemory::default()
+        );
+        drop(a);
+        GdiplusShutdown(token);
+    }
+}

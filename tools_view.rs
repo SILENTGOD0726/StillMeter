@@ -588,6 +588,14 @@ impl App {
                     },
                 ),
             ],
+            2 if s.gpu_windows => vec![
+                ("引擎负载", compact(4, s.value(4))),
+                (
+                    "专用显存",
+                    crate::view::gpu_memory(s.windows_memory.dedicated),
+                ),
+                ("共享显存", crate::view::gpu_memory(s.windows_memory.shared)),
+            ],
             2 => vec![
                 (
                     "核心 / 显存",
@@ -690,8 +698,13 @@ impl App {
                 14.,
                 MUTE,
                 &format!(
-                    "CPU 总负载    {}    ·    系统计数器会自动重试",
-                    compact(0, s.value(0))
+                    "CPU 总负载    {}    ·    {}",
+                    compact(0, s.value(0)),
+                    if self.paused {
+                        "采样已暂停，继续后重试"
+                    } else {
+                        "将自动重试读取分项负载"
+                    }
                 ),
             );
             return;
@@ -932,7 +945,9 @@ impl App {
         let status = self.sensor_source.as_ref().map_or(
             match &self.current_sample().channels {
                 Ok(_) => "Windows 负载与性能  ·  已接入 Afterburner  ·  点击处理器查看详情",
-                Err(_) if !active => "Windows 计数器  ·  选择处理器可查看各逻辑处理器负载",
+                Err(_) if !active => {
+                    "基础监控由 Windows 提供，外部传感器可选。点处理器查看各项负载。"
+                }
                 Err(_) => "Windows 负载与性能  ·  可选硬件读数暂不可用，正在重试",
             },
             |w| w.status.as_str(),
@@ -1026,7 +1041,7 @@ impl App {
             if self.sensor_source.is_some() {
                 "高级指标须由 LibreHardwareMonitor 发布至本机 127.0.0.1:8085。"
             } else {
-                "LHM 指 LibreHardwareMonitor。峰值取当前日志，内存分页表示系统读写的页面数量。"
+                "系统热区不代表 CPU 核心温度。峰值取自当前记录，内存分页表示系统读写的页面数量。"
             },
         );
         let screen = if self.dock_config.display == 0 {
@@ -1069,7 +1084,7 @@ impl App {
             c,
             [740., 487., 215., 32.],
             if on {
-                "高级传感器 · 已开启"
+                "断开 LibreHardwareMonitor"
             } else {
                 "读取 LibreHardwareMonitor"
             },

@@ -34,6 +34,7 @@ pub struct Sample {
     pub gpu_enabled: bool,
     gpu_requested: bool,
     pub gpu_windows: bool,
+    pub windows_memory: crate::windows_cpu::GpuMemory,
     network_status: Status,
     disk_status: Status,
     pub cpu: f64,
@@ -308,7 +309,7 @@ pub fn csv(h: &History, mut out: impl Write) -> io::Result<()> {
     for (g, n) in &ids {
         write!(out, ",win_cpu_{g}_{n}_reported_mhz")?;
     }
-    out.write_all(b",lhm_cpu_core_max_C,lhm_cpu_core_max_mhz\r\n")?;
+    out.write_all(b",lhm_cpu_core_max_C,lhm_cpu_core_max_mhz,win_gpu_dedicated_bytes,win_gpu_shared_bytes\r\n")?;
     for s in h {
         let t = s.time;
         write!(
@@ -426,6 +427,12 @@ pub fn csv(h: &History, mut out: impl Write) -> io::Result<()> {
             out.write_all(b",")?;
             if v.is_finite() {
                 write!(out, "{v:.2}")?;
+            }
+        }
+        for value in [s.windows_memory.dedicated, s.windows_memory.shared] {
+            out.write_all(b",")?;
+            if let Some(v) = value.filter(|_| s.gpu_windows) {
+                write!(out, "{v:.0}")?;
             }
         }
         out.write_all(b"\r\n")?;
@@ -741,6 +748,12 @@ impl Monitor {
     pub fn toggle_gpu(&mut self) -> bool {
         self.set_gpu(!self.enabled())
     }
+    #[cfg(test)]
+    pub fn windows_only_gpu(&mut self) {
+        assert!(self.gpu.is_none());
+        self.gpu_requested = true;
+        self.win_gpu = Some(crate::windows_cpu::GpuCounters::open().expect("WDDM counters"));
+    }
     pub fn set_gpu(&mut self, requested: bool) -> bool {
         self.gpu_requested = requested;
         self.retry_gpu = None;
@@ -766,9 +779,9 @@ impl Monitor {
             self.enabled()
         }
     }
-    fn gpu_values(&mut self) -> ([f64; 8], bool) {
+    fn gpu_values(&mut self) -> ([f64; 8], Option<crate::windows_cpu::GpuMemory>) {
         if !self.gpu_requested {
-            return ([f64::NAN; 8], false);
+            return ([f64::NAN; 8], None);
         }
         let due = self.retry_gpu.is_none_or(|t| t.elapsed().as_secs() >= 30);
         if self.gpu.is_none() && self.win_gpu.is_none() && due {
@@ -778,7 +791,7 @@ impl Monitor {
         if (0.0..=100.).contains(&native[0]) {
             self.win_gpu = None;
             self.retry_gpu = None;
-            return (native, false);
+            return (native, None);
         }
         // A driver can load successfully but deny utilization or lose a device.
         // Never combine an all-adapter Windows load with one vendor's sensors.
@@ -788,7 +801,8 @@ impl Monitor {
         }
         if let Some(w) = self.win_gpu.as_mut() {
             let mut out = [f64::NAN; 8];
-            out[0] = w.load();
+            let (load, memory) = w.sample();
+            out[0] = load;
             if !out[0].is_finite() {
                 if self
                     .retry_gpu
@@ -803,9 +817,9 @@ impl Monitor {
             } else {
                 self.retry_gpu = None;
             }
-            return (out, true);
+            return (out, Some(memory));
         }
-        (native, false)
+        (native, None)
     }
     // Mask stale data on a display copy only. CSV and chart history keep the original observations.
     pub fn display(&self, sample: &Sample, paused: bool) -> Sample {
@@ -835,6 +849,7 @@ impl Monitor {
             s.gpu_mem_mhz = f64::NAN;
             s.gpu_watts = f64::NAN;
             s.vram = f64::NAN;
+            s.windows_memory = Default::default();
             s.fan_pct = f64::NAN;
             s.vram_total = f64::NAN;
         }
@@ -941,8 +956,10 @@ impl Monitor {
             .as_ref()
             .map_or(Err("CPU 通道未开启"), |c| c.latest());
         let cpu_mhz = channels.as_ref().map_or(f64::NAN, |r| r.max_clock());
-        let ([gpu, temp, vram, gpu_mhz, gpu_mem_mhz, gpu_watts, fan_pct, vram_total], gpu_windows) =
-            self.gpu_values();
+        let (
+            [gpu, temp, vram, gpu_mhz, gpu_mem_mhz, gpu_watts, fan_pct, vram_total],
+            windows_memory,
+        ) = self.gpu_values();
         unsafe {
             let mut mem: MEMORYSTATUSEX = zeroed();
             mem.dwLength = std::mem::size_of_val(&mem) as u32;
@@ -968,7 +985,8 @@ impl Monitor {
                 warming,
                 gpu_enabled: self.enabled(),
                 gpu_requested: self.gpu_requested,
-                gpu_windows,
+                gpu_windows: windows_memory.is_some(),
+                windows_memory: windows_memory.unwrap_or_default(),
                 network_status,
                 disk_status,
                 time,
@@ -1173,6 +1191,10 @@ mod tests {
         }]
         .into();
         next.native.hottest_zone = Some(75.5);
+        next.gpu_enabled = true;
+        next.gpu_windows = true;
+        next.windows_memory.dedicated = Some(0.);
+        next.windows_memory.shared = Some(8192.);
         next.advanced.cpu_core_max_mhz = 4300.;
         assert!(next.measured_core_temp().is_nan());
         assert_eq!(next.measured_mhz(), 4300.);
@@ -1188,6 +1210,10 @@ mod tests {
         assert_eq!(records[1][column("win_cpu_0_2_load_pct")], "");
         assert_eq!(records[2][column("win_cpu_1_0_load_pct")], "");
         assert_eq!(records[2][column("win_zone_max_C")], "75.50");
+        assert_eq!(records[1][column("win_gpu_dedicated_bytes")], "");
+        assert_eq!(records[2][column("win_gpu_dedicated_bytes")], "0");
+        assert_eq!(records[2][column("win_gpu_shared_bytes")], "8192");
+        assert_eq!(records[2][column("vram_used_bytes")], "");
         assert_eq!(records[2][column("cpu_temp_C")], "");
         assert_eq!(records[2][column("lhm_cpu_core_max_C")], "");
         assert_eq!(records[2][column("lhm_cpu_core_max_mhz")], "4300.00");
