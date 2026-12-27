@@ -39,12 +39,14 @@ struct Request {
     period: u32,
     gpu: bool,
     epoch: u64,
+    display_epoch: u64,
 }
 pub struct Sampler {
     tx: SyncSender<Request>,
     rx: Receiver<(u64, Sample)>,
     busy: bool,
     epoch: u64,
+    display_epoch: u64,
 }
 impl Sampler {
     pub fn new() -> Option<Self> {
@@ -55,6 +57,7 @@ impl Sampler {
             .spawn(move || {
                 let mut m = Monitor::new();
                 let mut epoch = None;
+                let mut display_epoch = 0;
                 let mut ranking = processes::Tracker::default();
                 while let Ok(r) = requests.recv() {
                     if epoch != Some(r.epoch) {
@@ -62,7 +65,8 @@ impl Sampler {
                         ranking = Default::default();
                         epoch = Some(r.epoch);
                     }
-                    if r.gpu != m.gpu_requested() {
+                    if r.gpu != m.gpu_requested() || display_epoch != r.display_epoch {
+                        display_epoch = r.display_epoch;
                         m.set_gpu(r.gpu);
                     }
                     let mut frame = m.sample_at(r.period);
@@ -81,7 +85,12 @@ impl Sampler {
             rx,
             busy: false,
             epoch: 0,
+            display_epoch: 0,
         })
+    }
+    pub fn devices_changed(&mut self) {
+        self.display_epoch = self.display_epoch.wrapping_add(1);
+        self.reset();
     }
     pub fn reset(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
@@ -96,12 +105,23 @@ impl Sampler {
                     period,
                     gpu,
                     epoch: self.epoch,
+                    display_epoch: self.display_epoch,
                 })
                 .is_ok();
         }
     }
     pub fn take(&mut self) -> Option<Sample> {
-        let (epoch, frame) = self.rx.try_recv().ok()?;
+        let (epoch, frame) = match self.rx.try_recv() {
+            Ok(pair) => pair,
+            Err(mpsc::TryRecvError::Empty) => return None,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.busy = false;
+                if let Some(next) = Self::new() {
+                    *self = next;
+                }
+                return None;
+            }
+        };
         self.busy = false;
         (epoch == self.epoch).then_some(frame)
     }

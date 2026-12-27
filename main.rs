@@ -1,4 +1,5 @@
 #![windows_subsystem = "windows"]
+mod adapters;
 mod canvas;
 mod capture;
 mod cpu_channels;
@@ -231,6 +232,27 @@ impl App {
             self.scale * self.extent.0 / W as f32,
             self.scale * self.extent.1 / H as f32,
         )
+    }
+    fn sync_screens(&mut self, count: usize) {
+        self.screens = count.max(1);
+        if self.dock_config.display > self.screens {
+            self.dock_config.display = 0;
+        }
+    }
+    fn main_bounds(&mut self, r: RECT, dpi: f32, x: i32, y: i32) -> RECT {
+        if dpi.is_finite() && dpi > 0. {
+            self.dpi = dpi;
+        }
+        self.fit_work(r.right - r.left, r.bottom - r.top);
+        let (w, h) = self.size();
+        let left = x.min(r.right - w).max(r.left);
+        let top = y.min(r.bottom - h).max(r.top);
+        RECT {
+            left,
+            top,
+            right: left + w,
+            bottom: top + h,
+        }
     }
     fn fit_work(&mut self, width: i32, height: i32) {
         if self.docked || width < 1 || height < 1 {
@@ -577,6 +599,11 @@ unsafe fn export(hwnd: HWND, history: bool) {
     }
 }
 unsafe fn refit(hwnd: HWND) {
+    if app(|a| a.window_fx.is_some()) {
+        // A tween owns the window rectangle until its final frame.
+        SetTimer(hwnd, 18, 80, None);
+        return;
+    }
     if IsIconic(hwnd) != 0 {
         app(|a| a.refit_on_restore = true);
         return;
@@ -607,18 +634,35 @@ unsafe fn resize_main(hwnd: HWND, x: i32, y: i32, undock: bool) {
         place_dock(hwnd);
         return;
     }
+    // A dock may be on another display. Resolve the saved main origin
+    // before clamping, including monitors left of the primary screen.
+    let mon = if undock {
+        MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST)
+    } else {
+        MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+    };
+    resize_on(hwnd, x, y, undock, mon);
+}
+unsafe fn resize_on(hwnd: HWND, x: i32, y: i32, undock: bool, mon: HMONITOR) {
     let mut info: MONITORINFO = zeroed();
     info.cbSize = size_of::<MONITORINFO>() as u32;
-    if GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info) == 0 {
+    if GetMonitorInfoW(mon, &mut info) == 0 {
         return;
     }
-    let r = info.rcWork;
-    let ((w, h), mini) = app(|a| {
-        a.fit_work(r.right - r.left, r.bottom - r.top);
-        (a.size(), a.mini)
-    });
-    let left = x.min(r.right - w).max(r.left);
-    let top = y.min(r.bottom - h).max(r.top);
+    let (mut dx, mut dy) = (0, 0);
+    let dpi = if undock && GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) >= 0 && dx > 0
+    {
+        dx as f32 / 96.
+    } else {
+        app(|a| a.dpi)
+    };
+    let (rect, mini) = app(|a| (a.main_bounds(info.rcWork, dpi, x, y), a.mini));
+    let (left, top, w, h) = (
+        rect.left,
+        rect.top,
+        rect.right - rect.left,
+        rect.bottom - rect.top,
+    );
     if undock
         && window_fx::transition_to(
             hwnd,
@@ -689,7 +733,10 @@ unsafe fn place_dock(hwnd: HWND) {
 }
 unsafe fn position_dock(hwnd: HWND, transition: bool) {
     let all = monitors();
-    let (cfg, default_dpi) = app(|a| (a.dock_config, a.dpi));
+    let (cfg, default_dpi) = app(|a| {
+        a.sync_screens(all.len());
+        (a.dock_config, a.dpi)
+    });
     let mon = all
         .get(cfg.display.wrapping_sub(1))
         .copied()
@@ -712,7 +759,6 @@ unsafe fn position_dock(hwnd: HWND, transition: bool) {
     let (w, h) = app(|a| {
         a.dpi = dpi;
         a.scale = dpi.min(fit).max(0.3);
-        a.screens = all.len().max(1);
         a.size()
     });
     let left = if cfg.right {
@@ -757,10 +803,7 @@ unsafe fn tool_action(hwnd: HWND, id: usize) {
             let count = monitors().len().max(1);
             app(|a| {
                 a.tools_page = id;
-                a.screens = count;
-                if a.dock_config.display > count {
-                    a.dock_config.display = 0;
-                }
+                a.sync_screens(count);
                 if id == MEMORY_TAB {
                     a.cleaner.history_open = false;
                     a.cleaner.refresh();
@@ -1526,6 +1569,10 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             return 0;
         }
         m if m == WM_APP + 95 => {
+            if app(|a| std::mem::take(&mut a.refit_on_restore)) {
+                KillTimer(hwnd, 18);
+                refit(hwnd);
+            }
             if IsWindowVisible(hwnd) != 0
                 && IsIconic(hwnd) == 0
                 && app(|a| a.window_fx.is_none() && !a.tray.active)
@@ -1593,6 +1640,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             if wp == PBT_APMRESUMEAUTOMATIC as usize || wp == PBT_APMRESUMESUSPEND as usize =>
         {
             app(|a| {
+                a.monitor.devices_changed();
                 a.monitor.reset();
                 a.gap = true;
                 if let Some(source) = a.sensor_source.as_mut() {
@@ -1636,6 +1684,20 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                     KillTimer(hwnd, 13);
                 }
                 InvalidateRect(hwnd, null(), 0);
+                return 0;
+            }
+            if wp==22{
+                KillTimer(hwnd,22);
+                let count=monitors().len();
+                app(|a|{
+                    a.sync_screens(count);
+                    if a.monitor.gpu_requested(){
+                        a.monitor.devices_changed();
+                        if !a.paused {a.monitor.request(hwnd,a.interval);}
+                    }
+                    if a.device {a.refresh_hw(hwnd);}
+                });
+                InvalidateRect(hwnd,null(),0);
                 return 0;
             }
             if wp == 18 {
@@ -1750,12 +1812,8 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             } else if wp == 1 || wp == 19 {
                 let draw = app(|a| {
                     let mut sample = if a.monitor.background.is_some() {
-                        if wp == 1 {
-                            if !a.paused {
-                                a.monitor.request(hwnd, a.interval);
-                            }
-                            return false;
-                        }
+                        // The timer also drains completed work when a posted notification
+                        // was lost. A busy worker never queues another request.
                         let Some(frame) = a.monitor.receive() else {
                             if !a.paused {
                                 a.monitor.request(hwnd, a.interval);
@@ -1830,7 +1888,13 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 a.dpi = (wp & 65535) as f32 / 96.;
                 a.scale = a.dpi * if a.mini { 1. } else { a.zoom };
             });
-            resize(hwnd, r.left, r.top);
+            resize_on(
+                hwnd,
+                r.left,
+                r.top,
+                false,
+                MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST),
+            );
         }
         WM_SIZE if wp == SIZE_MINIMIZED as usize => {
             app(|a| a.minimized = true);
@@ -1842,15 +1906,18 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             if app(|a| std::mem::take(&mut a.minimized)) {
                 // Animate after Windows finishes restoring the native placement.
                 PostMessageW(hwnd, WM_APP + 95, 0, 0);
-            }
-            // Do not refit on every SetWindowPos; delay only a pending topology change.
-            if app(|a| a.refit_on_restore) {
-                app(|a| a.refit_on_restore = false);
+            } else if app(|a| std::mem::take(&mut a.refit_on_restore)) {
                 SetTimer(hwnd, 18, 100, None);
             }
         }
         WM_DISPLAYCHANGE => {
             SetTimer(hwnd, 18, 150, None);
+            SetTimer(hwnd, 22, 350, None);
+        }
+        // External GPUs can be attached without changing desktop resolution.
+        WM_DEVICECHANGE if wp==0x0007 /* DBT_DEVNODES_CHANGED */=>{
+            SetTimer(hwnd,22,350,None);
+            return 1;
         }
         WM_EXITSIZEMOVE if app(|a| !a.docked) => {
             refit(hwnd);
@@ -1935,13 +2002,8 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             }
         }
         WM_LBUTTONDOWN => {
-            let edge = app(|a| {
-                if a.mini || a.docked || a.overlay_bounds().is_some() {
-                    return None;
-                }
-                let (w, h) = a.size();
-                window_fx::Edge::hit(lp as i16 as i32, (lp >> 16) as i16 as i32, w, h, a.dpi)
-            });
+            let edge =
+                app(|a| window_fx::resize_edge(a, lp as i16 as i32, (lp >> 16) as i16 as i32));
             if let Some(edge) = edge {
                 window_fx::Drag::begin(hwnd, edge, lp);
                 return 0;

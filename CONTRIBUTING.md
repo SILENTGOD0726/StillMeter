@@ -123,3 +123,17 @@ cargo test --locked --offline live_windows_counters -- --ignored --nocapture
 第一项仅启动测试程序自身的受限副本。关闭管理员和性能日志用户组的授权能力，删除非必要特权，核验实际拒绝后同一采样器仍能生成样本、回看排行并在 build 下写入和回读 CSV。仅从父测试启动 limited_child，子测试使用专用退出码确认所有断言均已执行。若本机另有跟踪授权，这一拒绝用例可能不适用。
 
 第二项直接使用 WDDM，要求设备提供 GPU 引擎和至少一项适配器显存计数器。截图输出到 build/v3/windows-gpu.png、windows-sensors.png、windows-sources.png。第三项模拟初始 CPU 查询不可用，提前触发重试，再验证真实 CPU 和 GPU 计数器。三项均在本机执行，其他机型另行验收。
+
+### 显卡与显示器切换
+
+```powershell
+cargo test --locked --offline live_display_change -- --ignored --nocapture
+cargo test --locked --offline vendor_can_recover -- --ignored --nocapture
+. .\qa\private-build.ps1
+cargo build --locked --offline --release --example gpu_check
+.\target\release\examples\gpu_check.exe
+```
+
+第一项模拟显示配置变化，验证旧结果被丢弃、后台采样可以继续。第二项需要可用的 NVIDIA 驱动和 Windows GPU 计数器，模拟驱动接口延迟就绪。独立检测工具的操作和报告范围见 [GPU-CHECK.txt](qa/GPU-CHECK.txt)。请分别在待测核显、独显上运行视频或游戏，确认报告中该卡有匹配样本。未匹配的设备不能判为不支持。
+
+真机复核时将主窗放在 150% 缩放的屏幕 A，侧窗放在 100% 的屏幕 B。从侧窗分别返回主窗、打开内存管理，确认位置和点击区域均回到 A。交换两屏左右位置再测。主窗最小化后断开原屏，恢复时检查四边都在工作区内，关闭按钮和最外侧拖角均可操作。动画开、关各测一次。记录屏幕排列和缩放，区分模拟消息与物理拔插。

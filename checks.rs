@@ -1328,6 +1328,12 @@ fn windows_only_dashboard() {
         );
         assert!(sample.channels.is_err() && sample.measured_core_temp().is_nan());
         println!(
+            "GPU display label: {} identified={}",
+            sample.gpu_label(),
+            sample.gpu_key.is_some()
+        );
+        assert!(sample.gpu_key.is_some());
+        println!(
             "Windows only GPU load {:.2}% memory {:?}",
             sample.gpu, sample.windows_memory
         );
@@ -1371,4 +1377,91 @@ fn direct_animation_controls_and_frame_choices() {
     assert_eq!(frames::picker_hit(750, 441), PICK_LAST);
     assert_eq!(frames::picker_hit(750, 461), NONE);
     assert_eq!(frames::hit(609, 114), FRAME_CHANGE);
+}
+
+#[test]
+fn small_screen_close_targets_survive_dpi_fitting() {
+    let mut a = App::new();
+    for (w, h) in [
+        (1024, 560),
+        (1280, 640),
+        (1366, 728),
+        (1920, 1040),
+        (2560, 1400),
+    ] {
+        for dpi in [1., 1.25, 1.5, 1.75, 2., 2.5, 3.] {
+            for (ew, eh, x, y) in [(1000., 640., 964., 35.), (318., 132., 289., 28.)] {
+                a.extent = (ew, eh);
+                a.dpi = dpi;
+                a.fit_work(w, h);
+                let (cx, cy) = ((x * a.scale).round() as i32, (y * a.scale).round() as i32);
+                assert_eq!(a.target((cx as isize) | ((cy as isize) << 16)), CLOSE);
+                assert!(window_fx::resize_edge(&a, cx, cy).is_none());
+                assert!(window_fx::resize_edge(&a, a.size().0 - 2, 2).is_some());
+            }
+        }
+    }
+}
+#[test]
+fn return_to_saved_display_and_fit_after_removal() {
+    let mut a = App::new();
+    let work = |left, top, right, bottom| RECT {
+        left,
+        top,
+        right,
+        bottom,
+    };
+    let r = a.main_bounds(work(0, 0, 2560, 1400), 1.5, 120, 80);
+    assert_eq!((r.left, r.top, a.size()), (120, 80, (1500, 960)));
+    let r = a.main_bounds(work(-1920, -100, 0, 980), 1., -1800, -60);
+    assert_eq!((r.left, r.top, a.size()), (-1800, -60, (1000, 640)));
+    a.dock_config.display = 2;
+    a.sync_screens(1);
+    assert_eq!(a.dock_config.display, 0);
+    let r = a.main_bounds(work(0, 0, 1280, 680), 1.5, -1800, -60);
+    assert_eq!((r.left, r.top), (0, 0));
+    assert!(r.right <= 1280 && r.bottom <= 680);
+    assert_eq!((r.right - r.left, r.bottom - r.top), a.size());
+}
+
+#[test]
+#[ignore = "real Windows GPU device refresh and sampler isolation"]
+fn live_display_change() {
+    let mut worker = workers::Sampler::new().unwrap();
+    let next = |worker: &mut workers::Sampler| {
+        let before = Instant::now();
+        loop {
+            worker.request(null_mut(), 250, true);
+            sleep(Duration::from_millis(60));
+            if let Some(s) = worker.take() {
+                if s.value(4).is_finite() {
+                    return s;
+                }
+            }
+            assert!(before.elapsed().as_secs() < 15);
+        }
+    };
+    let first = next(&mut worker);
+    worker.request(null_mut(), 250, true);
+    worker.devices_changed();
+    let second = next(&mut worker);
+    assert!(second.tick > first.tick);
+    assert!(second.value(1).is_finite());
+    println!(
+        "After display refresh: {} / {} / {:.1}%",
+        second.gpu_label(),
+        second.reading(4).source,
+        second.gpu
+    );
+    assert_eq!(first.gpu_name, second.gpu_name);
+    worker.request(null_mut(), 250, false);
+    let start = Instant::now();
+    loop {
+        if let Some(off) = worker.take() {
+            assert!(!off.gpu_enabled && off.gpu_name.is_none() && off.gpu_key.is_none());
+            break;
+        }
+        assert!(start.elapsed().as_secs() < 10);
+        sleep(Duration::from_millis(20));
+    }
 }

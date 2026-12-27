@@ -34,6 +34,9 @@ pub struct Sample {
     pub gpu_enabled: bool,
     gpu_requested: bool,
     pub gpu_windows: bool,
+    unique_nvml: bool,
+    pub gpu_name: Option<std::sync::Arc<str>>,
+    pub gpu_key: Option<crate::adapters::Key>,
     pub windows_memory: crate::windows_cpu::GpuMemory,
     network_status: Status,
     disk_status: Status,
@@ -156,6 +159,25 @@ fn observed_time() -> (SYSTEMTIME, Option<i32>) {
     }
 }
 impl Sample {
+    pub fn same_gpu_source(&self, other: &Self) -> bool {
+        self.gpu_windows == other.gpu_windows
+            && self.gpu_key == other.gpu_key
+            && self.gpu_name == other.gpu_name
+    }
+    pub fn gpu_voltage(&self) -> f64 {
+        if self.gpu_enabled && !self.gpu_windows && self.unique_nvml && self.gpu.is_finite() {
+            self.advanced.gpu_volts
+        } else {
+            f64::NAN
+        }
+    }
+    pub fn gpu_label(&self) -> &str {
+        self.gpu_name.as_deref().unwrap_or(if self.gpu_windows {
+            "Windows GPU 引擎"
+        } else {
+            "NVIDIA NVML"
+        })
+    }
     pub fn measured_mhz(&self) -> f64 {
         if self.cpu_mhz.is_finite() {
             self.cpu_mhz
@@ -337,7 +359,7 @@ pub fn csv(h: &History, mut out: impl Write) -> io::Result<()> {
             s.ram_configured_mt,
             s.advanced.cpu_temp,
             s.advanced.cpu_volts,
-            s.advanced.gpu_volts,
+            s.gpu_voltage(),
             s.advanced.ram_read_bps,
             s.advanced.ram_write_bps,
             s.fan_pct,
@@ -585,6 +607,8 @@ type Clock = unsafe extern "C" fn(Device, u32, *mut u32) -> i32;
 type DeviceValue = unsafe extern "C" fn(Device, *mut u32) -> i32;
 struct Gpu {
     module: HMODULE,
+    name: Option<std::sync::Arc<str>>,
+    count: Option<u32>,
     device: Device,
     shutdown: Shutdown,
     util: unsafe extern "C" fn(Device, *mut [u32; 2]) -> i32,
@@ -620,6 +644,8 @@ impl Gpu {
                     .map(|f| std::mem::transmute::<_, DeviceValue>(f));
                 let mut gpu = std::mem::ManuallyDrop::new(Self {
                     module: m,
+                    name: None,
+                    count: None,
                     clock,
                     power,
                     fan: GetProcAddress(m, c"nvmlDeviceGetFanSpeed".as_ptr().cast())
@@ -645,6 +671,26 @@ impl Gpu {
                 if handle(0, &mut gpu.device) != 0 {
                     (gpu.shutdown)();
                     return None;
+                }
+                if let Some(f) = GetProcAddress(m, c"nvmlDeviceGetCount_v2".as_ptr().cast()) {
+                    let count: unsafe extern "C" fn(*mut u32) -> i32 = std::mem::transmute(f);
+                    let mut n = 0;
+                    if count(&mut n) == 0 {
+                        gpu.count = Some(n);
+                    }
+                }
+                if let Some(f) = GetProcAddress(m, c"nvmlDeviceGetName".as_ptr().cast()) {
+                    let get: unsafe extern "C" fn(Device, *mut u8, u32) -> i32 =
+                        std::mem::transmute(f);
+                    let mut buf = [0u8; 128];
+                    if get(gpu.device, buf.as_mut_ptr(), buf.len() as u32) == 0 {
+                        let name = String::from_utf8_lossy(
+                            buf.split(|b| *b == 0).next().unwrap_or_default(),
+                        );
+                        if !name.trim().is_empty() {
+                            gpu.name = Some(name.trim().into());
+                        }
+                    }
                 }
                 Some(std::mem::ManuallyDrop::into_inner(gpu))
             })();
@@ -717,6 +763,10 @@ pub struct Monitor {
     gpu_requested: bool,
     gpu: Option<Gpu>,
     retry_gpu: Option<Instant>,
+    adapters: crate::adapters::Inventory,
+    use_windows: bool,
+    gpu_failure: Option<Instant>,
+    retry_vendor: Option<Instant>,
     win_gpu: Option<crate::windows_cpu::GpuCounters>,
 }
 impl Monitor {
@@ -733,6 +783,10 @@ impl Monitor {
             gpu_requested: false,
             gpu: None,
             retry_gpu: None,
+            adapters: Default::default(),
+            use_windows: false,
+            gpu_failure: None,
+            retry_vendor: None,
             win_gpu: None,
         }
     }
@@ -752,6 +806,8 @@ impl Monitor {
     pub fn windows_only_gpu(&mut self) {
         assert!(self.gpu.is_none());
         self.gpu_requested = true;
+        self.adapters = crate::adapters::Inventory::read();
+        self.use_windows = true;
         self.win_gpu = Some(crate::windows_cpu::GpuCounters::open().expect("WDDM counters"));
     }
     pub fn set_gpu(&mut self, requested: bool) -> bool {
@@ -761,65 +817,110 @@ impl Monitor {
             worker.reset();
             return true;
         }
+        self.gpu = None;
+        self.win_gpu = None;
+        self.gpu_failure = None;
+        self.retry_vendor = None;
+        self.adapters = Default::default();
         if !requested {
-            self.gpu = None;
-            self.win_gpu = None;
-            true
-        } else {
-            if self.enabled() {
-                return true;
-            }
-            self.gpu = Gpu::open();
-            if self.gpu.is_none() {
-                self.win_gpu = crate::windows_cpu::GpuCounters::open();
-            }
-            if !self.enabled() {
-                self.retry_gpu = Some(Instant::now());
-            }
-            self.enabled()
+            return true;
         }
+        self.adapters = crate::adapters::Inventory::read();
+        if self.adapters.has_nvidia() {
+            self.gpu = Gpu::open();
+        }
+        if self.gpu.is_none() && self.adapters.known_nvidia() {
+            self.retry_vendor = Some(Instant::now());
+        }
+        self.use_windows =
+            self.adapters.needs_windows() || self.gpu.as_ref().is_none_or(|g| g.count != Some(1));
+        if self.use_windows {
+            self.win_gpu = crate::windows_cpu::GpuCounters::open();
+        }
+        if !self.enabled() || (self.use_windows && self.win_gpu.is_none()) {
+            self.retry_gpu = Some(Instant::now());
+        }
+        self.enabled()
     }
     fn gpu_values(&mut self) -> ([f64; 8], Option<crate::windows_cpu::GpuMemory>) {
         if !self.gpu_requested {
             return ([f64::NAN; 8], None);
         }
-        let due = self.retry_gpu.is_none_or(|t| t.elapsed().as_secs() >= 30);
-        if self.gpu.is_none() && self.win_gpu.is_none() && due {
+        // Rebuild broken device handles too, even when a fallback query still works.
+        if self
+            .retry_gpu
+            .is_some_and(|since| since.elapsed().as_secs() >= 30)
+            || self
+                .gpu_failure
+                .is_some_and(|since| since.elapsed().as_secs() >= 30)
+        {
             self.set_gpu(true);
         }
-        let native = self.gpu.as_ref().map(Gpu::read).unwrap_or([f64::NAN; 8]);
-        if (0.0..=100.).contains(&native[0]) {
-            self.win_gpu = None;
-            self.retry_gpu = None;
-            return (native, None);
+        // NVML may load late after wake. Keep a healthy PDH baseline while retrying it.
+        if self
+            .retry_vendor
+            .is_some_and(|t| t.elapsed().as_secs() >= 30)
+        {
+            self.gpu = None;
+            self.gpu = Gpu::open();
+            self.retry_vendor = self.gpu.is_none().then(Instant::now);
+            self.use_windows = self.adapters.needs_windows()
+                || self.gpu.as_ref().is_none_or(|g| g.count != Some(1));
         }
-        // A driver can load successfully but deny utilization or lose a device.
-        // Never combine an all-adapter Windows load with one vendor's sensors.
-        if self.gpu.is_some() && self.win_gpu.is_none() && due {
-            self.win_gpu = crate::windows_cpu::GpuCounters::open();
-            self.retry_gpu = Some(Instant::now());
-        }
-        if let Some(w) = self.win_gpu.as_mut() {
-            let mut out = [f64::NAN; 8];
-            let (load, memory) = w.sample();
-            out[0] = load;
-            if !out[0].is_finite() {
-                if self
-                    .retry_gpu
-                    .get_or_insert_with(Instant::now)
-                    .elapsed()
-                    .as_secs()
-                    >= 30
-                {
+        if !self.use_windows {
+            if let Some(g) = &self.gpu {
+                let native = g.read();
+                if (0.0..=100.).contains(&native[0]) {
                     self.win_gpu = None;
+                    self.gpu_failure = None;
                     self.retry_gpu = None;
+                    return (native, None);
                 }
-            } else {
-                self.retry_gpu = None;
+                self.gpu = None;
+                self.use_windows = true;
+                if self.win_gpu.is_none() {
+                    self.win_gpu = crate::windows_cpu::GpuCounters::open();
+                }
+                self.retry_vendor = Some(Instant::now());
+                if self.win_gpu.is_none() {
+                    self.retry_gpu = Some(Instant::now());
+                }
             }
-            return (out, Some(memory));
         }
-        (native, None)
+        let mut windows = None;
+        let mut key = None;
+        if let Some(w) = self.win_gpu.as_mut() {
+            let (load, memory) = w.sample();
+            key = w.selected;
+            if load.is_finite() {
+                self.gpu_failure = None;
+            } else {
+                self.gpu_failure.get_or_insert_with(Instant::now);
+            }
+            windows = Some((load, memory));
+        }
+        // Never label an iGPU sample with device 0's temperature or memory.
+        // If the identity is ambiguous, keep the complete Windows reading.
+        if let Some(g) = &self.gpu {
+            let unique = g.count == Some(1)
+                && g.name
+                    .as_deref()
+                    .is_some_and(|n| self.adapters.matches_nvidia(key, n));
+            if windows.is_none() || unique {
+                let native = g.read();
+                if (0.0..=100.).contains(&native[0]) {
+                    self.retry_vendor = None;
+                    return (native, None);
+                }
+                self.retry_vendor.get_or_insert_with(Instant::now);
+            }
+        }
+        let mut out = [f64::NAN; 8];
+        let mem = windows.map(|(load, mem)| {
+            out[0] = load;
+            mem
+        });
+        (out, mem)
     }
     // Mask stale data on a display copy only. CSV and chart history keep the original observations.
     pub fn display(&self, sample: &Sample, paused: bool) -> Sample {
@@ -850,6 +951,8 @@ impl Monitor {
             s.gpu_watts = f64::NAN;
             s.vram = f64::NAN;
             s.windows_memory = Default::default();
+            s.gpu_name = None;
+            s.gpu_key = None;
             s.fan_pct = f64::NAN;
             s.vram_total = f64::NAN;
         }
@@ -882,6 +985,13 @@ impl Monitor {
     }
     pub fn channels_enabled(&self) -> bool {
         self.channels.is_some()
+    }
+    pub fn devices_changed(&mut self) {
+        if let Some(worker) = &mut self.background {
+            worker.devices_changed();
+        } else if self.gpu_requested {
+            self.set_gpu(true);
+        }
     }
     pub fn reset(&mut self) {
         if let Some(worker) = &mut self.background {
@@ -986,6 +1096,14 @@ impl Monitor {
                 gpu_enabled: self.enabled(),
                 gpu_requested: self.gpu_requested,
                 gpu_windows: windows_memory.is_some(),
+                unique_nvml: self.gpu.as_ref().is_some_and(|g| g.count == Some(1)),
+                gpu_key: self.win_gpu.as_ref().and_then(|w| w.selected),
+                gpu_name: if windows_memory.is_some() {
+                    self.adapters
+                        .name(self.win_gpu.as_ref().and_then(|w| w.selected))
+                } else {
+                    self.gpu.as_ref().and_then(|g| g.name.clone())
+                },
                 windows_memory: windows_memory.unwrap_or_default(),
                 network_status,
                 disk_status,
@@ -1219,6 +1337,76 @@ mod tests {
         assert_eq!(records[2][column("lhm_cpu_core_max_mhz")], "4300.00");
         assert_eq!(records[2][column("cpu_max_channel_mhz")], "");
         assert_eq!(records[1][column("cpu_max_channel_mhz")], "");
+    }
+    #[test]
+    fn gpu_voltage_is_never_attached_to_another_card_or_disabled_monitor() {
+        let mut s = Monitor::new().sample();
+        s.gpu = 41.;
+        s.advanced.gpu_volts = 0.95;
+        s.gpu_enabled = true;
+        s.unique_nvml = true;
+        assert_eq!(s.gpu_voltage(), 0.95);
+        let mut rows = History::new();
+        for (enabled, windows, unique) in [
+            (false, false, true),
+            (true, true, true),
+            (true, false, false),
+        ] {
+            s.gpu_enabled = enabled;
+            s.gpu_windows = windows;
+            s.unique_nvml = unique;
+            assert!(s.gpu_voltage().is_nan());
+            rows.push_back(s.clone());
+        }
+        let mut buf = vec![];
+        csv(&rows, &mut buf).unwrap();
+        let text = String::from_utf8(buf).unwrap();
+        let col = text
+            .lines()
+            .next()
+            .unwrap()
+            .split(',')
+            .position(|n| n == "gpu_core_V")
+            .unwrap();
+        for line in text.lines().skip(1) {
+            assert_eq!(line.split(',').nth(col), Some(""));
+        }
+    }
+    #[test]
+    #[ignore = "requires NVIDIA with NVML and Windows performance counters"]
+    fn vendor_can_recover_while_windows_still_reports_load() {
+        let mut m = Monitor::new();
+        m.windows_only_gpu();
+        assert!(m.adapters.known_nvidia());
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        m.retry_vendor = Some(Instant::now());
+        let s = m.sample();
+        assert!(s.gpu_windows && s.gpu.is_finite() && m.retry_vendor.is_some());
+        m.retry_vendor = Some(Instant::now() - std::time::Duration::from_secs(31));
+        let s = m.sample();
+        assert!(m.gpu.is_some() && m.retry_vendor.is_none());
+        assert!(s.value(4).is_finite());
+        println!("Recovered {} / {}", s.gpu_label(), s.reading(4).source);
+    }
+    #[test]
+    fn gpu_switch_breaks_only_the_gpu_trace_without_exporting_ids() {
+        let mut a = Monitor::new().sample();
+        a.gpu_windows = true;
+        a.gpu_enabled = true;
+        a.gpu = 42.;
+        a.gpu_key = crate::adapters::Key::parse("0x0_0x52_phys_0");
+        a.gpu_name = Some("Example Integrated Graphics".into());
+        let mut b = a.clone();
+        assert!(b.same_gpu_source(&a));
+        b.gpu_key = crate::adapters::Key::parse("0x0_0x52_phys_1");
+        assert!(!b.same_gpu_source(&a));
+        b.gpu_key = a.gpu_key;
+        b.gpu_windows = false;
+        assert!(!b.same_gpu_source(&a));
+        let mut csv_data = vec![];
+        csv(&History::from([a, b]), &mut csv_data).unwrap();
+        let text = String::from_utf8(csv_data).unwrap();
+        assert!(!text.contains("phys_") && !text.contains("Example Integrated"));
     }
     #[test]
     fn absent_gpu_and_optional_sources_leave_other_readings_usable() {

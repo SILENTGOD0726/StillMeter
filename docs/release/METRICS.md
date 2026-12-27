@@ -8,7 +8,7 @@
 |total_bytes、used_bytes、memory_percent|B，总物理量、总量减可用量、已用 / 总量 × 100%|GlobalMemoryStatusEx，OS 快照，每帧，总量为零或可用超过总量无效|
 |disk_read_Bps、disk_write_Bps|B/s，物理磁盘总计，合计为两向之和|PDH PhysicalDisk(_Total)，每帧，预热、权限、无效状态或负值留空|
 |net_recv_Bps、net_send_Bps|B/s，按 LUID 对活动硬件接口做字节差分再除以秒|GetIfTable2Ex，每帧，接口集合变化、回绕、错误或无网卡时无法连续比较，不计 VPN 虚拟流量|
-|gpu_percent、gpu_temp_C、vram_used_bytes、vram_total_bytes|利用率 %、核心 °C、显存占用与容量 B|NVML 首个设备，每帧，dev.2 起默认开启，可在 GPU 页面关闭。缺驱动、设备掉线或字段不支持时独立留空|
+|gpu_percent、gpu_temp_C、vram_used_bytes、vram_total_bytes|利用率 %、核心 °C、显存占用与容量 B|GPU 默认开启，可在详情页关闭。负载取自 NVML 或 Windows 引擎，温度与这两项显存仅取自 NVML。缺项留空|
 |gpu_core_mhz、gpu_memory_mhz、gpu_power_W、gpu_fan_target_percent|核心/显存 MHz，功率 mW / 1000 得 W，风扇目标 % 非 RPM|NVML 可选函数，每帧，缺项不推断|
 |pagefile_percent、pages_in_per_sec、pages_out_per_sec|页文件占比 %、读入/写出页数每秒|PDH Paging File/Memory，每帧，不等于缺页或 DRAM 吞吐|
 |ram_configured_MT_s、插槽、装条、配置电压|MT/s、个、条、mV ÷ 1000 得 V|SMBIOS 静态配置，初始化识别，空字段或混合速率不冒充单一实时值|
@@ -39,7 +39,9 @@ CSV 在 mahm_status 之后追加字段，保留 v2 旧列和顺序。每帧采�
 ## 3.0.2 预览版新增数据
 
 CSV 在末尾追加 `gpu_source`（nvml、wddm、unavailable 或 off）和每个逻辑处理器的 `win_cpu_G_N_reported_mhz`。Windows 报告频率在某些机器上恒定，只作参考，不能补入实测频率或核心温度字段。
-NVML 不可用时，WDDM 按适配器、物理设备、引擎编号汇总各进程负载，选最繁忙的引擎。缺少计数器时留空。该模式不推算温度、频率和功耗。3.1.0 新增对应适配器的显存读数。
+混合显卡、多个 NVML 设备或 NVML 不可用时，优先通过 Windows 选择活动适配器。WDDM 按适配器、物理设备、引擎编号汇总各进程负载，选最繁忙的引擎。缺少计数器时留空。该模式不推算温度、频率和功耗。若最忙引擎属于唯一的 NVIDIA 适配器，物理节点为 0，且型号与唯一的 NVML 设备一致，可改用该设备整组 NVML 读数。若无法打开 Windows 查询但 NVML 可用，显示 NVML 设备读数，不能据此推断其他显卡的活动。
+
+GPU 关闭、仅使用 Windows 引擎、NVML 设备数量不明确或负载无效时，外部传感器的 gpu_core_V 留空。更换显卡或数据源时，图表从新一段开始。
 
 ## 历史回看
 

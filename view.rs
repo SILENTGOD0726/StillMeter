@@ -270,6 +270,7 @@ impl App {
         } else {
             None
         };
+        let mut newer = None;
         for s in self.data.iter().take(last_idx + 1).rev() {
             let age = end.duration_since(s.tick).as_secs_f64();
             if age > span {
@@ -282,10 +283,14 @@ impl App {
             } else {
                 s.value(i)
             };
-            if !v.is_finite() || gap {
+            if !v.is_finite()
+                || gap
+                || (i == 4 && newer.is_some_and(|next| !s.same_gpu_source(next)))
+            {
                 c.plot(&path, if large { 2.15 } else { 1.55 }, col, fill);
                 path.clear();
             }
+            newer = Some(s);
             gap = s.gap;
             if !v.is_finite() {
                 continue;
@@ -877,15 +882,22 @@ impl App {
             1 => self.detail("内存"),
             2 => "所有物理磁盘的读取与写入总速率",
             3 => "活动物理网卡的接收与发送总速率",
-            _ => self.detail("显卡 1"),
+            _ => s.gpu_label(),
         };
         let info = match i {
             1 => format!("{info}    ·    {}", self.ram.rate()),
-            4 if self.monitor.enabled() && !s.gpu_enabled => {
+            4 if !self.monitor.enabled() => "监控已关闭".into(),
+            4 if reviewing.is_some() && (!s.gpu_enabled || !s.gpu.is_finite()) => {
+                "所选时刻没有显卡读数".into()
+            }
+            4 if self.paused && (!s.gpu_enabled || !s.gpu.is_finite()) => {
+                "采样已暂停，继续后将重新读取显卡数据".into()
+            }
+            4 if !s.gpu_enabled || !s.gpu.is_finite() => {
                 "暂时读不到 GPU 负载，稍后会自动重试。其他指标仍在记录。".into()
             }
             4 if self.monitor.enabled() && s.gpu_windows => {
-                "Windows GPU 引擎  ·  取最繁忙的引擎，显存仅显示对应显卡的已用量".into()
+                format!("{info}  ·  Windows 最忙引擎  ·  同卡显存")
             }
             4 if self.monitor.enabled() => format!(
                 "{info}    ·    核心 {}    ·    显存 {}",
@@ -939,7 +951,7 @@ impl App {
                 610.,
                 15.,
                 MUTE,
-                "优先使用 NVIDIA 驱动，其他显卡使用 Windows GPU 引擎。可能唤醒独显。",
+                "多显卡时自动跟随最忙引擎，监控可能唤醒独显。",
             );
             c.rect(
                 320.,

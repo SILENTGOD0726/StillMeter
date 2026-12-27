@@ -616,8 +616,8 @@ impl App {
                         "—".into()
                     },
                 ),
-                if advanced.gpu_volts.is_finite() {
-                    ("核心电压", label_measure(advanced.gpu_volts, 2, "V"))
+                if s.gpu_voltage().is_finite() {
+                    ("核心电压", label_measure(s.gpu_voltage(), 2, "V"))
                 } else {
                     ("显存占用", label_measure(s.vram / GIB, 2, "GiB"))
                 },
@@ -1147,7 +1147,8 @@ impl App {
                 let mut peak = if matches!(metric, 2 | 3) { 1f64 } else { 100. };
                 for item in self.data.iter().rev().take(45) {
                     let v = item.value(metric);
-                    if item.gap || !v.is_finite() {
+                    if item.gap || !v.is_finite() || (metric == 4 && !item.same_gpu_source(&sample))
+                    {
                         break;
                     }
                     peak = peak.max(v);

@@ -44,23 +44,21 @@ pub struct Drag {
     work: RECT,
     scale: f32,
 }
-pub unsafe fn pointer_edge(hwnd: HWND) -> Option<Edge> {
-    let dpi = app(|a| {
-        (!a.mini && !a.docked && a.overlay_bounds().is_none() && a.window_fx.is_none())
-            .then_some(a.dpi)
-    })?;
-    let mut p = zeroed();
-    let mut r = zeroed();
-    if GetCursorPos(&mut p) == 0 || GetWindowRect(hwnd, &mut r) == 0 {
+// Use the effective drawing scale on small screens. The system DPI can be
+// much larger when fitting an expanded dashboard to a short work area.
+pub fn resize_edge(a: &App, x: i32, y: i32) -> Option<Edge> {
+    if a.mini || a.docked || a.overlay_bounds().is_some() || a.window_fx.is_some() {
         return None;
     }
-    Edge::hit(
-        p.x - r.left,
-        p.y - r.top,
-        r.right - r.left,
-        r.bottom - r.top,
-        dpi,
-    )
+    let (w, h) = a.size();
+    Edge::hit(x, y, w, h, a.scale.min(a.dpi))
+}
+pub unsafe fn pointer_edge(hwnd: HWND) -> Option<Edge> {
+    let mut p = zeroed();
+    if GetCursorPos(&mut p) == 0 || ScreenToClient(hwnd, &mut p) == 0 {
+        return None;
+    }
+    app(|a| resize_edge(a, p.x, p.y))
 }
 impl Drag {
     pub unsafe fn begin(hwnd: HWND, edge: Edge, lp: LPARAM) {

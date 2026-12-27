@@ -156,9 +156,12 @@ impl Source {
             let next = Self::new();
             if next.query != 0 && (next.load != 0 || next.performance != 0) {
                 *self = next;
+            } else {
+                self.missing_since = Some(now);
             }
-            self.missing_since = Some(now);
         }
+        // A fresh query needs two successful collections even at a 60 s cadence.
+        let was_primed = self.primed;
         let data = self.read(warming);
         if data
             .rows
@@ -166,7 +169,7 @@ impl Source {
             .any(|r| r.load.is_some() || r.performance.is_some())
         {
             self.missing_since = None;
-        } else if !self.primed || !warming {
+        } else if !self.primed || (was_primed && !warming) {
             self.missing_since.get_or_insert(now);
         }
         data
@@ -326,6 +329,7 @@ impl GpuMemory {
     }
 }
 pub struct GpuCounters {
+    pub selected: Option<crate::adapters::Key>,
     source: Source,
     engine: isize,
     dedicated: isize,
@@ -361,6 +365,7 @@ impl GpuCounters {
             source.primed = PdhCollectQueryData(source.query) == 0;
         }
         Some(Self {
+            selected: None,
             source,
             engine,
             dedicated,
@@ -368,6 +373,7 @@ impl GpuCounters {
         })
     }
     pub fn sample(&mut self) -> (f64, GpuMemory) {
+        self.selected = None;
         let ready = self.source.primed;
         self.source.primed = unsafe { PdhCollectQueryData(self.source.query) == 0 };
         if !ready || !self.source.primed {
@@ -379,6 +385,7 @@ impl GpuCounters {
         let Some((adapter, load)) = engines.winner() else {
             return (f64::NAN, mem);
         };
+        self.selected = crate::adapters::Key::parse(adapter);
         self.source
             .each(self.dedicated, |n, v| mem.record(adapter, n, true, v));
         self.source
@@ -404,6 +411,11 @@ fn live_windows_counters() {
     let mut cpu = Source::default();
     cpu.missing_since = Some(Instant::now() - Duration::from_secs(31));
     assert!(cpu.sample(false).rows.is_empty());
+    assert!(cpu.primed);
+    assert!(
+        !cpu.retry_due(Instant::now() + Duration::from_secs(60)),
+        "reopened query must keep its baseline even at 60s intervals"
+    );
     let mut recovered = false;
     let mut ok = false;
     for _ in 0..4 {
