@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 pub struct Pin {
     pub at: Instant,
     pub end: Instant,
-    short_span: f64,
+    history_span: f64,
 }
 pub const LEFT: f32 = 278.;
 pub const WIDTH: f32 = 620.;
@@ -62,28 +62,22 @@ impl App {
             .ok()
             .map(|i| &self.data[i])
     }
-    // The first minute grows with the recording. Preserve the chosen end during
-    // review, and interpolate continuously into the fixed 5/15 minute ranges.
+    // Each range is a maximum. Until the buffer fills, fit real elapsed
+    // history to the plot, keeping a small runway for the first few points.
     pub fn plot_span(&self) -> f64 {
-        let target = self.motion.span(self.range);
-        if target >= 300. {
-            return target;
-        }
-        let short = self.short_span();
-        let blend = ((target - 60.) / 240.).clamp(0., 1.);
-        short + (300. - short) * blend
+        self.motion.fitted_span(self.range, self.history_span())
     }
-    fn short_span(&self) -> f64 {
+    fn history_span(&self) -> f64 {
         // Eviction can advance the oldest available sample during a review.
         // Preserve the original scale as well as the right edge. Evicted time is blank.
-        self.pin.map(|p| p.short_span).unwrap_or_else(|| {
+        self.pin.map(|p| p.history_span).unwrap_or_else(|| {
             self.data
                 .back()
                 .unwrap()
                 .tick
                 .duration_since(self.data[0].tick)
                 .as_secs_f64()
-                .clamp(12., 60.)
+                .clamp(6., 900.)
         })
     }
     pub fn review_end(&self) -> usize {
@@ -107,7 +101,7 @@ impl App {
             self.pin = Some(Pin {
                 at,
                 end,
-                short_span: self.short_span(),
+                history_span: self.history_span(),
             });
             true
         } else {
@@ -135,7 +129,7 @@ impl App {
             self.pin = Some(Pin {
                 at,
                 end,
-                short_span: self.short_span(),
+                history_span: self.history_span(),
             });
         }
     }
@@ -173,7 +167,9 @@ mod tests {
         let mut a = fixture();
         assert_eq!(a.plot_span(), 13.);
         a.range = 1;
-        assert_eq!(a.plot_span(), 300.);
+        assert_eq!(a.plot_span(), 13.);
+        a.range = 2;
+        assert_eq!(a.plot_span(), 13.);
         a.range = 0;
         a.peak();
         let mut s = a.data.back().unwrap().clone();
@@ -183,7 +179,7 @@ mod tests {
         a.pin = None;
         assert_eq!(a.plot_span(), 60.);
         a.data.drain(..5);
-        assert_eq!(a.plot_span(), 12.);
+        assert_eq!(a.plot_span(), 6.);
     }
     #[test]
     fn empty_time_and_pause_have_no_phantom_reading() {
@@ -256,7 +252,7 @@ fn pinned_axis_survives_ring_rotation_and_reselection() {
     assert_eq!(a.plot_span(), 60.);
     assert!(!a.inspect(LEFT + 5.));
     a.range = 1;
-    assert_eq!(a.plot_span(), 300.);
+    assert_eq!(a.plot_span(), 60.);
     a.range = 0;
     assert_eq!(a.plot_span(), 60.);
 }
@@ -284,4 +280,33 @@ fn paused_zoom_cannot_select_outside_target_range() {
     assert!(a.pin.is_none());
     assert!(a.inspect(LEFT + 0.9 * WIDTH));
     assert_eq!(a.pin.unwrap().at, base + Duration::from_secs(270));
+}
+
+#[test]
+fn all_time_ranges_cap_real_history_and_keep_review_locked() {
+    let mut a = App::new();
+    let mut s = a.data.pop_back().unwrap();
+    let base = s.tick;
+    s.total = 100.;
+    s.used = 8.;
+    a.selected = 1;
+    for i in 0..=360 {
+        s.tick = base + Duration::from_secs(i);
+        a.data.push_back(s.clone());
+    }
+    for (range, span) in [(0, 60.), (1, 300.), (2, 360.)] {
+        a.range = range;
+        assert_eq!(a.plot_span(), span);
+    }
+    assert!(a.inspect(LEFT + WIDTH / 2.));
+    let at = a.pin.unwrap().at;
+    assert_eq!(at, base + Duration::from_secs(180));
+    a.data.drain(..90);
+    s.tick = base + Duration::from_secs(960);
+    a.data.push_back(s);
+    assert_eq!(a.plot_span(), 360.);
+    assert!(a.inspect(LEFT + WIDTH / 2.));
+    assert_eq!(a.pin.unwrap().at, at);
+    a.pin = None;
+    assert_eq!(a.plot_span(), 870.);
 }

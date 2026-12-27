@@ -1,9 +1,13 @@
 //! Windows DXGI submission intervals for one explicitly selected process.
 //! No injection, overlays, driver, log file, window title or executable path.
+use crate::view::{PICK_CLEAR, PICK_SEARCH};
 use crate::{
     canvas::*,
     processes::Row,
-    view::{FRAME_PEAK, FRAME_TOGGLE, NONE},
+    view::{
+        FRAME_CHANGE, FRAME_PEAK, FRAME_TOGGLE, NONE, PICK_ALL, PICK_FIRST, PICK_NEXT, PICK_PREV,
+        PICK_REFRESH, PICK_SIZE, PICK_WINDOWS,
+    },
 };
 use std::{
     collections::VecDeque,
@@ -207,6 +211,10 @@ impl Drop for Target {
         }
     }
 }
+const EXITED: &str = "目标程序已退出，已停止测量。";
+const RESTARTED: &str = "程序已退出或重新启动，请重新选择。";
+const WRONG_SESSION: &str = "请选择当前 Windows 会话中的程序。";
+const INACCESSIBLE: &str = "无法访问该程序，请选择当前账户运行的窗口程序。";
 fn run(
     pid: u32,
     born: u64,
@@ -221,7 +229,7 @@ fn run(
             || ProcessIdToSessionId(pid, &mut theirs) == 0
             || ours != theirs
         {
-            return Err("请选择当前 Windows 会话中的程序。");
+            return Err(WRONG_SESSION);
         }
         let target = Target(OpenProcess(
             PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
@@ -229,13 +237,13 @@ fn run(
             pid,
         ));
         if target.0.is_null() {
-            return Err("无法访问该程序，请选择当前账户运行的窗口程序。");
+            return Err(INACCESSIBLE);
         }
         let (mut b, mut e, mut k, mut u) = (zeroed(), zeroed(), zeroed(), zeroed());
         if GetProcessTimes(target.0, &mut b, &mut e, &mut k, &mut u) == 0
             || (u64::from(b.dwHighDateTime) << 32 | u64::from(b.dwLowDateTime)) != born
         {
-            return Err("程序已退出或重新启动，请重新选择。");
+            return Err(RESTARTED);
         }
         let mut name = crate::wide(&format!("StillMeter-DXGI-{}", std::process::id()));
         let mut h = zeroed();
@@ -297,7 +305,7 @@ fn run(
                 break Ok(());
             }
             if WaitForSingleObject(target.0, 0) != WAIT_TIMEOUT {
-                break Err("目标程序已退出，已停止测量。");
+                break Err(EXITED);
             }
             if let Ok(series) = live.series.try_lock() {
                 if series.received.unwrap_or(started).elapsed() > Duration::from_secs(15) {
@@ -335,8 +343,44 @@ struct Job {
     state: mpsc::Receiver<&'static str>,
     ctx: Arc<Context>,
 }
+// One immutable snapshot may be painted many times during a transition.
+// Build its statistics only when visible and invalidate on the next sample.
+struct FramePlot {
+    mean: f32,
+    high: f32,
+    longest: f32,
+    path: Vec<(f32, f32)>,
+}
+impl FramePlot {
+    fn new(values: &[f32]) -> Self {
+        debug_assert!(!values.is_empty());
+        let mut sorted = values.to_vec();
+        sorted.sort_unstable_by(f32::total_cmp);
+        let mean = sorted.iter().sum::<f32>() / sorted.len() as f32;
+        let high = sorted[(sorted.len() * 99).div_ceil(100) - 1];
+        let longest = *sorted.last().unwrap();
+        let max = longest.max(16.67);
+        let path: Vec<_> = values
+            .iter()
+            .enumerate()
+            .map(|(i, dt)| {
+                (
+                    191. + 616. * i as f32 / (values.len() - 1).max(1) as f32,
+                    389. - dt / max * 110.,
+                )
+            })
+            .collect();
+        Self {
+            mean,
+            high,
+            longest,
+            path,
+        }
+    }
+}
 #[derive(Default)]
 pub struct Meter {
+    plot: std::cell::OnceCell<FramePlot>,
     job: Option<Job>,
     pub status: &'static str,
     pub name: String,
@@ -345,6 +389,13 @@ pub struct Meter {
     stopping: bool,
 }
 impl Meter {
+    pub fn requires_selection(&self) -> bool {
+        !self.active()
+            && matches!(
+                self.status,
+                EXITED | RESTARTED | WRONG_SESSION | INACCESSIBLE
+            )
+    }
     pub fn active(&self) -> bool {
         self.job.is_some()
     }
@@ -358,6 +409,7 @@ impl Meter {
             return;
         }
         self.values.clear();
+        self.plot.take();
         self.name = format!("PID {}   ·   {}", row.pid, row.name);
         let (pid, born) = (row.pid, row.born);
         self.identity = (pid, born);
@@ -405,15 +457,17 @@ impl Meter {
         for status in job.state.try_iter() {
             self.status = status;
         }
-        if !self.stopping {
+        if !done && !self.stopping {
             if let Ok(s) = job.ctx.series.try_lock() {
                 self.values = s.values();
+                self.plot.take();
             }
         }
         if done {
             if let Some(j) = self.job.take() {
                 let crashed = j.handle.join().is_err();
                 if let Ok(s) = j.ctx.series.lock() {
+                    self.plot.take();
                     self.values = s.points.iter().map(|p| p.1).collect();
                 }
                 for status in j.state.try_iter() {
@@ -438,9 +492,210 @@ impl Drop for Meter {
         self.shutdown();
     }
 }
+pub fn picker_hit(x: i32, y: i32) -> usize {
+    match (x, y) {
+        (698..=812, 95..=135) => 71,
+        (190..=303, 145..=181) => PICK_WINDOWS,
+        (304..=417, 145..=181) => PICK_ALL,
+        (698..=810, 145..=181) => PICK_REFRESH,
+        (430..=647, 145..=181) => PICK_SEARCH,
+        (648..=685, 145..=181) => PICK_CLEAR,
+        (698..=810, 195..=454) => PICK_FIRST + (y - 195) as usize / 52,
+        (190..=381, 486..=532) => FRAME_PEAK,
+        (611..=705, 486..=532) => PICK_PREV,
+        (717..=810, 486..=532) => PICK_NEXT,
+        (156..=844, 68..=572) => NONE,
+        _ => 71,
+    }
+}
+pub fn draw_picker(c: &Canvas, a: &crate::App, page: usize, all: bool) {
+    let Some(p) = a.panel.as_ref() else { return };
+    let total = p.targets(all).count();
+    let pages = total.div_ceil(PICK_SIZE).max(1);
+    let button = |id, x, y, w, h, label: &str, on: bool| {
+        c.rect(
+            x,
+            y,
+            w,
+            h,
+            10.,
+            if !on {
+                0xf4f6f6
+            } else if a.hover == id {
+                0xd6eae5
+            } else {
+                0xeaf4f1
+            },
+        );
+        c.center(x, y + h / 2., w, 14., if on { BLUE } else { MUTE }, label);
+    };
+    c.rect(156., 68., 688., 504., 20., WHITE);
+    c.text(190., 114., 285., 24., true, INK, "选择测量程序", 0);
+    button(71, 698., 95., 114., 40., "返回", true);
+    c.rect(190., 145., 228., 36., 10., 0xeef3f4);
+    for (j, label) in ["窗口程序", "全部进程"].iter().enumerate() {
+        let x = 190. + 114. * j as f32;
+        let on = all == (j == 1);
+        if on {
+            c.rect(x + 2., 147., 110., 32., 8., WHITE);
+        }
+        c.text(
+            x,
+            163.,
+            114.,
+            14.,
+            on,
+            if on || a.hover == PICK_WINDOWS + j {
+                BLUE
+            } else {
+                MUTE
+            },
+            label,
+            1,
+        );
+    }
+    c.rect(
+        430.,
+        145.,
+        255.,
+        36.,
+        10.,
+        if p.searching { BLUE } else { 0xdce5e7 },
+    );
+    c.rect(431., 146., 253., 34., 9., WHITE);
+    c.ring(449., 161., 6., 1.5, MUTE);
+    c.plot(&[(453., 165.), (458., 170.)], 1.5, MUTE, None);
+    if p.query.is_empty() {
+        c.label(
+            469.,
+            163.,
+            208.,
+            13.,
+            if p.searching { BLUE } else { MUTE },
+            if p.searching {
+                "输入程序名或 PID"
+            } else {
+                "搜索程序名或 PID"
+            },
+        );
+    } else {
+        let n = p.query.chars().count();
+        let text = if n > 18 {
+            format!("…{}", p.query.chars().skip(n - 17).collect::<String>())
+        } else {
+            p.query.clone()
+        };
+        c.label(468., 163., 178., 13., INK, &text);
+        c.center(
+            648.,
+            163.,
+            36.,
+            18.,
+            if a.hover == PICK_CLEAR { BLUE } else { MUTE },
+            "×",
+        );
+    }
+    button(
+        PICK_REFRESH,
+        698.,
+        145.,
+        112.,
+        36.,
+        if p.refreshing() {
+            "刷新中…"
+        } else {
+            "刷新列表"
+        },
+        !p.refreshing(),
+    );
+    if p.refreshing() || total == 0 {
+        c.center(
+            190.,
+            303.,
+            620.,
+            17.,
+            INK,
+            if p.refreshing() {
+                "正在查找程序…"
+            } else if p.error {
+                "暂时无法读取程序列表"
+            } else if !p.query.is_empty() {
+                "没有匹配的程序"
+            } else {
+                "未找到可测量的程序"
+            },
+        );
+        if !p.refreshing() {
+            c.center(
+                190.,
+                344.,
+                620.,
+                14.,
+                MUTE,
+                if !p.query.is_empty() && !p.error {
+                    if all {
+                        "换个关键词，或点搜索框右侧的 × 清除筛选"
+                    } else {
+                        "试试「全部进程」，或清除筛选"
+                    }
+                } else if all || p.error {
+                    "启动游戏后，点「刷新列表」重试"
+                } else {
+                    "试试「全部进程」，或启动游戏后刷新列表"
+                },
+            );
+        }
+    } else {
+        for (j, row) in p
+            .targets(all)
+            .skip(page * PICK_SIZE)
+            .take(PICK_SIZE)
+            .enumerate()
+        {
+            let y = 195. + j as f32 * 52.;
+            let hot = a.hover == PICK_FIRST + j;
+            if hot {
+                c.rect(188., y, 624., 51., 10., 0xf0f7f5);
+            }
+            c.text(205., y + 26., 342., 15., true, INK, &row.name, 0);
+            c.right(550., y + 26., 118., 13., MUTE, &format!("PID {}", row.pid));
+            c.rect(
+                698.,
+                y + 8.,
+                112.,
+                36.,
+                9.,
+                if hot { BLUE } else { 0xeaf4f1 },
+            );
+            c.center(
+                698.,
+                y + 26.,
+                112.,
+                14.,
+                if hot { WHITE } else { BLUE },
+                "开始测量",
+            );
+            if j + 1 < PICK_SIZE {
+                c.rect(200., y + 51., 600., 1., 0., 0xe9eeee);
+            }
+        }
+    }
+    button(FRAME_PEAK, 190., 486., 191., 46., "查看 CPU 峰值", true);
+    c.center(
+        388.,
+        509.,
+        215.,
+        13.,
+        MUTE,
+        &format!("共 {total} 个   ·   第 {} / {pages} 页", page + 1),
+    );
+    button(PICK_PREV, 611., 486., 94., 46., "上一页", page > 0);
+    button(PICK_NEXT, 717., 486., 93., 46., "下一页", page + 1 < pages);
+}
 pub fn hit(x: i32, y: i32) -> usize {
     match (x, y) {
         (698..=812, 95..=135) => 71,
+        (560..=684, 95..=135) => FRAME_CHANGE,
         (630..=810, 486..=532) => FRAME_TOGGLE,
         (190..=381, 486..=532) => FRAME_PEAK,
         (156..=844, 68..=572) => NONE,
@@ -467,6 +722,21 @@ pub fn draw(c: &Canvas, a: &crate::App) {
         if a.hover == 71 { 0xd6eae5 } else { 0xeaf4f1 },
     );
     c.center(698., 115., 114., 14., BLUE, "返回");
+    if !m.active() && selected.is_some() && !m.requires_selection() {
+        c.rect(
+            560.,
+            95.,
+            124.,
+            40.,
+            10.,
+            if a.hover == FRAME_CHANGE {
+                0xd6eae5
+            } else {
+                0xeaf4f1
+            },
+        );
+        c.center(560., 115., 124., 14., BLUE, "选择程序");
+    }
     c.text(191., 159., 342., 15., true, INK, target, 0);
     c.right(
         538.,
@@ -494,7 +764,7 @@ pub fn draw(c: &Canvas, a: &crate::App) {
         } else if selected.is_some() {
             "开始后，切回游戏正常操作即可"
         } else {
-            "先在「程序占用」中选中游戏进程"
+            "点「选择程序」，即可开始测量"
         };
         c.center(196., 271., 608., 17., INK, hint);
         c.center(
@@ -510,10 +780,8 @@ pub fn draw(c: &Canvas, a: &crate::App) {
             },
         );
     } else {
-        let mut sorted = values.clone();
-        sorted.sort_unstable_by(f32::total_cmp);
-        let mean = sorted.iter().sum::<f32>() / sorted.len() as f32;
-        let high = sorted[(sorted.len() * 99).div_ceil(100) - 1];
+        let plot = m.plot.get_or_init(|| FramePlot::new(values));
+        let (mean, high) = (plot.mean, plot.high);
         for (i, (key, value)) in [
             ("提交帧率", format!("{:.1} FPS", 1000. / mean)),
             ("平均帧时间", format!("{mean:.2} ms")),
@@ -526,7 +794,7 @@ pub fn draw(c: &Canvas, a: &crate::App) {
             c.label(x, 207., 200., 13., MUTE, key);
             c.text(x, 240., 204., 22., true, INK, value, 0);
         }
-        let max = sorted.last().copied().unwrap_or(16.67).max(16.67);
+
         for j in 0..3 {
             c.line(
                 191.,
@@ -537,17 +805,7 @@ pub fn draw(c: &Canvas, a: &crate::App) {
                 LINE,
             );
         }
-        let path: Vec<_> = values
-            .iter()
-            .enumerate()
-            .map(|(i, dt)| {
-                (
-                    191. + 616. * i as f32 / (values.len() - 1).max(1) as f32,
-                    389. - dt / max * 110.,
-                )
-            })
-            .collect();
-        c.plot(&path, 1.75, BLUE, Some((279., 389.)));
+        c.plot(&plot.path, 1.75, BLUE, Some((279., 389.)));
         c.label(
             191.,
             410.,
@@ -557,7 +815,7 @@ pub fn draw(c: &Canvas, a: &crate::App) {
             &format!(
                 "按帧排列   ·   {} 个间隔   ·   最长 {max_actual:.2} ms",
                 values.len(),
-                max_actual = sorted.last().unwrap()
+                max_actual = plot.longest
             ),
         );
     }
@@ -606,7 +864,7 @@ pub fn draw(c: &Canvas, a: &crate::App) {
             "结果仅保存在本机内存中"
         },
     );
-    let enabled = !m.stopping && (m.active() || selected.is_some());
+    let enabled = !m.stopping;
     c.rect(
         630.,
         486.,
@@ -631,18 +889,39 @@ pub fn draw(c: &Canvas, a: &crate::App) {
             "正在停止…"
         } else if m.active() {
             "停止测量"
-        } else if enabled && !m.status.is_empty() {
+        } else if selected.is_none() || m.requires_selection() {
+            "选择程序"
+        } else if !m.status.is_empty() {
             "重新测量"
-        } else if enabled {
-            "开始测量"
         } else {
-            "请先选择程序"
+            "开始测量"
         },
     );
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn exited_targets_must_be_reselected_but_timeout_can_retry() {
+        let mut meter = Meter::default();
+        for state in [EXITED, RESTARTED, WRONG_SESSION, INACCESSIBLE] {
+            meter.status = state;
+            assert!(meter.requires_selection());
+        }
+        meter.status = "测量已停止";
+        assert!(!meter.requires_selection());
+    }
+    #[test]
+    fn frame_plot_uses_original_order_and_nearest_rank() {
+        let mut v = vec![16.; 100];
+        v[0] = 48.;
+        v[1] = 32.;
+        let plot = FramePlot::new(&v);
+        assert_eq!((plot.high, plot.longest), (32., 48.));
+        assert!((plot.mean - 16.48).abs() < 0.001);
+        assert!(plot.path[0].1 < plot.path[1].1 && plot.path[1].1 < plot.path[2].1);
+        assert_eq!(FramePlot::new(&[13.]).high, 13.);
+    }
     #[test]
     fn busier_game_chain_replaces_preview_without_mixing_intervals() {
         let now = Instant::now();

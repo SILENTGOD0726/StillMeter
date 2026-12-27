@@ -152,9 +152,13 @@ impl Motion {
         };
     }
     pub fn span(&self, range: usize) -> f64 {
-        let target = crate::view::RANGES[range] as f64;
+        self.fitted_span(range, f64::INFINITY)
+    }
+    pub fn fitted_span(&self, range: usize, available: f64) -> f64 {
+        let target = (crate::view::RANGES[range] as f64).min(available);
         if self.range_only {
-            self.span_from * (target / self.span_from).powf(self.progress as f64)
+            let start = self.span_from.min(available);
+            start * (target / start).powf(self.progress as f64)
         } else {
             target
         }

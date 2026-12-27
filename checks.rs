@@ -1106,8 +1106,47 @@ fn direct_controls_window() {
             |a| a.paused && a.panel.as_ref().is_some_and(|p| p.count() > 0)
         ));
         click(644, 110);
-        assert!(app(|a| matches!(a.dialog, Some(Dialog::Frames))));
-        click(700, 510);
+        assert!(app(|a| matches!(
+            a.dialog,
+            Some(Dialog::FramePicker {
+                all: false,
+                page: 0
+            })
+        )));
+        click(348, 164);
+        click(523, 162);
+        for ch in "Example.Test".chars() {
+            SendMessageW(hwnd, WM_CHAR, ch as usize, 0);
+        }
+        assert!(app(|a| a.panel.as_ref().unwrap().query == "Example.Test"));
+        click(670, 162);
+        assert!(app(|a| a.panel.as_ref().unwrap().query.is_empty()));
+        // Opening from pause requests one fresh list. Wait for its completion
+        // before paging, just like the first process snapshot above.
+        for _ in 0..100 {
+            SendMessageW(hwnd, workers::PROCESSES, 0, 0);
+            if app(|a| !a.panel.as_ref().unwrap().refreshing()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(app(|a| a.panel.as_ref().is_some_and(|p| !p.refreshing()
+            && !p.error
+            && p.targets(true).count() > 0)));
+        click(757, 510);
+        assert!(app(
+            |a| matches!(a.dialog,Some(Dialog::FramePicker{all:true,page}) if page==usize::from(a.panel.as_ref().unwrap().targets(true).count()>PICK_SIZE))
+        ));
+        click(662, 510);
+        click(222, 164);
+        assert!(app(|a| matches!(
+            a.dialog,
+            Some(Dialog::FramePicker {
+                all: false,
+                page: 0
+            })
+        )));
+        click(750, 164);
         assert!(!app(|a| a.frames.active()));
         app(|a| {
             a.frames.status = frames::problem(ERROR_ACCESS_DENIED);
@@ -1199,6 +1238,7 @@ fn windows_dxgi_fixture() {
         assert!(!a.frames.active());
         assert!(count >= 20);
         assert!(a.frames.status.contains("退出"));
+        assert!(a.frames.requires_selection());
         assert!(a.frames.values.len() >= count);
         let mut other = row.clone();
         other.born += 1;
@@ -1315,4 +1355,20 @@ fn windows_only_dashboard() {
         drop(a);
         GdiplusShutdown(token);
     }
+}
+
+#[test]
+fn direct_animation_controls_and_frame_choices() {
+    for (x, expected) in [
+        (102, ANIMATION_ON),
+        (149, ANIMATION_OFF),
+        (190, ANIMATION_SYSTEM),
+    ] {
+        assert_eq!(hit(false, x, 571), expected);
+    }
+    assert_eq!(frames::picker_hit(490, 220), NONE);
+    assert_eq!(frames::picker_hit(750, 220), PICK_FIRST);
+    assert_eq!(frames::picker_hit(750, 441), PICK_LAST);
+    assert_eq!(frames::picker_hit(750, 461), NONE);
+    assert_eq!(frames::hit(609, 114), FRAME_CHANGE);
 }

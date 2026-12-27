@@ -34,6 +34,7 @@ pub struct Row {
     write: u64,
     values: [f64; 4],
     pub window: bool,
+    local_session: bool,
 }
 #[derive(Clone)]
 pub struct Closed {
@@ -50,6 +51,8 @@ pub struct Panel {
     pub closed: bool,
     pub apps: bool,
     pub error: bool,
+    pub query: String,
+    pub searching: bool,
 }
 unsafe extern "system" fn visible(h: HWND, data: LPARAM) -> i32 {
     if IsWindowVisible(h) != 0 && GetWindow(h, GW_OWNER).is_null() && GetWindowTextLengthW(h) > 0 {
@@ -100,12 +103,11 @@ fn enumerate(include_windows: bool) -> Option<Vec<Row>> {
         }
         let mut result = Vec::new();
         let mut session = 0;
-        if !include_windows
-            && windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId(
-                GetCurrentProcessId(),
-                &mut session,
-            ) == 0
-        {
+        let known_session = windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId(
+            GetCurrentProcessId(),
+            &mut session,
+        ) != 0;
+        if !include_windows && !known_session {
             return None;
         }
         let visible = if include_windows {
@@ -133,7 +135,11 @@ fn enumerate(include_windows: bool) -> Option<Vec<Row>> {
                     r.ImageName.Buffer,
                     r.ImageName.Length as usize / 2,
                 ));
-                let name = if include_windows {
+                let name = if include_windows
+                    || (name.len() <= 80
+                        && !name.contains(['/', '\\'])
+                        && !name.chars().any(char::is_control))
+                {
                     name
                 } else {
                     name.rsplit(['/', '\\'])
@@ -149,6 +155,7 @@ fn enumerate(include_windows: bool) -> Option<Vec<Row>> {
                     name,
                     pid,
                     born: time(24),
+                    local_session: known_session && r.SessionId == session,
                     cpu: time(32) + time(40),
                     read: r.Reserved7[3] as u64,
                     write: r.Reserved7[4] as u64,
@@ -218,7 +225,7 @@ fn rank(
         return None;
     }
     let old: HashMap<_, _> = prev.iter().map(|r| ((r.pid, r.born), r)).collect();
-    let mut groups: [Vec<(String, f64)>; 3] = Default::default();
+    let mut groups: [Vec<(&str, f64)>; 3] = std::array::from_fn(|_| Vec::with_capacity(5));
     for r in rows {
         let last = old.get(&(r.pid, r.born));
         let cpu = last
@@ -236,10 +243,15 @@ fn rank(
                 if g.len() == 5 {
                     g.pop();
                 }
-                g.insert(pos, (r.name.clone(), v));
+                g.insert(pos, (&r.name, v));
             }
         }
     }
+    let groups = groups.map(|rows| {
+        rows.into_iter()
+            .map(|(name, v)| (name.to_owned(), v))
+            .collect()
+    });
     Some(Top { start, end, groups })
 }
 impl crate::App {
@@ -272,7 +284,40 @@ mod history_tests {
             write: 0,
             values: [0., pid as f64 * 1024., 0., 0.],
             window: false,
+            local_session: true,
         }
+    }
+    #[test]
+    fn picker_keeps_same_session_only_and_distinguishes_equal_names() {
+        let mut p = Panel::empty(0);
+        p.rows = vec![
+            item(200001, 0, 0),
+            item(200002, 0, 0),
+            item(200003, 0, 0),
+            item(std::process::id(), 0, 0),
+            item(200004, 0, 0),
+        ];
+        for r in &mut p.rows {
+            r.name = "ExampleGame.exe".into();
+            r.window = true;
+        }
+        p.rows[1].window = false;
+        p.rows[2].local_session = false;
+        p.rows[4].born = 0;
+        assert_eq!(p.targets(false).count(), 1);
+        assert_eq!(p.targets(true).nth(1).unwrap().pid, 200002);
+        assert_eq!(p.targets(true).count(), 2);
+        assert!(!p.type_filter('x'));
+        p.searching = true;
+        for c in "eXamPle".chars() {
+            assert!(p.type_filter(c));
+        }
+        assert_eq!(p.targets(true).count(), 2);
+        p.query = "200002".into();
+        assert_eq!(p.targets(false).count(), 0);
+        assert_eq!(p.targets(true).count(), 1);
+        assert!(p.type_filter('\u{8}'));
+        assert_eq!(p.targets(true).count(), 2);
     }
     #[test]
     fn pid_reuse_missing_baseline_and_resets_cannot_create_spikes() {
@@ -365,7 +410,39 @@ impl Panel {
             closed: false,
             apps: false,
             error: false,
+            query: String::new(),
+            searching: false,
         }
+    }
+    pub fn targets(&self, all: bool) -> impl Iterator<Item = &Row> {
+        let me = std::process::id();
+        let q = self.query.trim().to_lowercase();
+        let by_pid = !q.is_empty() && q.bytes().all(|b| b.is_ascii_digit());
+        self.rows.iter().filter(move |r| {
+            r.local_session
+                && r.pid != me
+                && r.born != 0
+                && (all || r.window)
+                && (q.is_empty()
+                    || r.name.to_lowercase().contains(&q)
+                    || (by_pid && r.pid.to_string().contains(&q)))
+        })
+    }
+    pub fn type_filter(&mut self, ch: char) -> bool {
+        if !self.searching {
+            return false;
+        }
+        if ch == '\u{8}' {
+            return self.query.pop().is_some();
+        }
+        if ch.is_control() || self.query.chars().count() >= 48 {
+            return false;
+        }
+        self.query.push(ch);
+        true
+    }
+    pub fn refreshing(&self) -> bool {
+        self.job.is_some()
     }
     pub fn selected(&self) -> Option<&Row> {
         let key = self.selection?;

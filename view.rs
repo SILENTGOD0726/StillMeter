@@ -1,8 +1,22 @@
+pub const PICK_SEARCH: usize = 177;
+pub const PICK_CLEAR: usize = 178;
+pub const PICK_WINDOWS: usize = 166;
+pub const PICK_ALL: usize = 167;
+pub const PICK_REFRESH: usize = 168;
+pub const FRAME_CHANGE: usize = 169;
+pub const PICK_PREV: usize = 170;
+pub const PICK_NEXT: usize = 171;
+pub const PICK_FIRST: usize = 172;
+pub const PICK_LAST: usize = 176;
+pub const PICK_SIZE: usize = PICK_LAST - PICK_FIRST + 1;
 pub const SCREENSHOT: usize = 151;
 pub const PEAK: usize = 153;
 pub const LIVE: usize = 154;
 pub const AT_TIME: usize = 156;
 pub const FRAME_PEAK: usize = 159;
+pub const ANIMATION_ON: usize = 163;
+pub const ANIMATION_OFF: usize = 164;
+pub const ANIMATION_SYSTEM: usize = 165;
 pub const FRAME_VIEW: usize = 157;
 pub const FRAME_TOGGLE: usize = 158;
 pub const OPEN_SHOTS: usize = 155;
@@ -55,8 +69,9 @@ pub fn hit(mini: bool, x: i32, y: i32) -> usize {
         (630..=706, 581..=626) => crate::tools_view::TRAY_HIDE,
         (895..=938, 5..=62) => MIN,
         (939..=993, 5..=62) => CLOSE,
-        (16..=217, 519..=571) => RATE,
-        (17..=216, 579..=629) => 33,
+        (16..=217, 516..=554) => RATE,
+        (82..=216, 556..=587) => ANIMATION_ON + (x - 82) as usize / 45,
+        (17..=216, 589..=633) => 33,
         (723..=807, 581..=626) => PAUSE,
         (814..=961, 581..=626) => SAVE,
         (978..=1000, 618..=640) => GRIP,
@@ -331,14 +346,18 @@ impl App {
         }
     }
     fn mini_view(&self, c: &Canvas) {
-        c.rect(0., 0., 354., 70., 0., WHITE);
+        c.rect(0., 0., 354., 70., 0., 0xeff4f5);
+        c.rect(5., 5., 290., 60., 12., WHITE);
+        for x in [103., 201.] {
+            c.rect(x, 19., 1., 32., 0., LINE);
+        }
         let s = self.current_sample();
         for (j, i) in [0, 1, if self.monitor.enabled() { 4 } else { 3 }]
             .iter()
             .copied()
             .enumerate()
         {
-            let x = 15. + j as f32 * 98.;
+            let x = 16. + j as f32 * 97.;
             c.dot(x + 3., 21., 3., PALETTE[i]);
             c.label(x + 12., 21., 76., 13., MUTE, NAMES[i]);
             c.text(
@@ -355,7 +374,7 @@ impl App {
         for (id, x, colour) in [(SIZE, 299., 0xe2f2ec), (CLOSE, 326., 0xffe6df)] {
             let heat = self.heat(id);
             if heat > 0. {
-                c.rect(x, 19., 26., 30., 8., tint(WHITE, colour, heat));
+                c.rect(x, 19., 26., 30., 8., tint(0xeff4f5, colour, heat));
             }
         }
         c.center(
@@ -363,7 +382,7 @@ impl App {
             34.,
             26.,
             18.,
-            if self.hover == SIZE { BLUE } else { MUTE },
+            if self.hover == SIZE { INK } else { BLUE },
             "↗",
         );
         c.center(
@@ -566,39 +585,65 @@ impl App {
         c.rect(23., 88., 186., 1., 0., 0xdce5e7);
         self.rail(c, area, self.review_sample().unwrap_or(&s));
         c.rect(23., 514., 186., 1., 0., 0xdce5e7);
-        for (id, y) in [(RATE, 545.), (33, 602.)] {
+        for (id, y) in [(RATE, 535.), (33, 611.)] {
             let heat = self.heat(id);
             if heat > 0. {
-                c.rect(13., y - 20., 207., 40., 11., tint(0xeff4f5, 0xd7e7e7, heat));
+                c.rect(13., y - 18., 207., 36., 11., tint(0xeff4f5, 0xd7e7e7, heat));
             }
         }
-        c.ring(37., 545., 8., 1.45, MUTE);
-        c.plot(&[(37., 540.), (37., 545.), (41., 547.)], 1.4, MUTE, None);
-        c.label(58., 545., 86., 14., INK, "采样间隔");
+        c.ring(37., 535., 8., 1.45, MUTE);
+        c.plot(&[(37., 530.), (37., 535.), (41., 537.)], 1.4, MUTE, None);
+        c.label(58., 535., 86., 14., INK, "采样间隔");
         c.right(
             127.,
-            545.,
+            535.,
             60.,
             13.,
             MUTE,
             &crate::sampling::display(self.interval),
         );
         c.plot(
-            &[(197., 543.), (201., 547.), (205., 543.)],
+            &[(197., 533.), (201., 537.), (205., 533.)],
             1.35,
             MUTE,
             None,
         );
-        c.ring(37., 602., 8., 1.45, MUTE);
-        c.dot(37., 598., 1.05, MUTE);
-        c.rect(36.2, 601., 1.6, 5.5, 0.8, MUTE);
-        c.label(58., 602., 100., 14., INK, "关于与更新");
+        c.label(27., 571., 52., 13.5, INK, "动画");
+        c.rect(82., 556., 135., 31., 9., 0xe1eaec);
+        for (j, (label, mode)) in [("开", Some(true)), ("关", Some(false)), ("系统", None)]
+            .into_iter()
+            .enumerate()
+        {
+            let x = 82. + j as f32 * 45.;
+            let on = self.animation == mode;
+            if on {
+                c.rect(x + 2., 558., 41., 27., 7., WHITE);
+            }
+            c.text(
+                x,
+                571.,
+                45.,
+                12.5,
+                on,
+                if on {
+                    BLUE
+                } else {
+                    tint(MUTE, BLUE, self.heat(ANIMATION_ON + j))
+                },
+                label,
+                1,
+            );
+        }
+        c.ring(37., 611., 8., 1.45, MUTE);
+        c.dot(37., 607., 1.05, MUTE);
+        c.rect(36.2, 610., 1.6, 5.5, 0.8, MUTE);
+        c.label(58., 611., 100., 14., INK, "关于与更新");
         if self.updates.available.is_some() {
-            c.rect(139., 590., 52., 24., 12., BLUE);
-            c.center(139., 602., 52., 12., WHITE, "有新版");
+            c.rect(139., 599., 52., 24., 12., BLUE);
+            c.center(139., 611., 52., 12., WHITE, "有新版");
         }
         c.plot(
-            &[(199., 598.), (203., 602.), (199., 606.)],
+            &[(199., 607.), (203., 611.), (199., 615.)],
             1.35,
             MUTE,
             None,
@@ -1058,7 +1103,12 @@ impl App {
         }
         let current = s.reading(i);
         if n > 0 {
-            let age = end.tick.duration_since(earliest).as_secs_f64().ceil() as u64;
+            let age = end
+                .tick
+                .duration_since(earliest)
+                .as_secs_f64()
+                .round()
+                .max(1.) as u64;
             let duration = if age >= 60 {
                 format!("{} 分 {} 秒", age / 60, age % 60)
             } else {
@@ -1082,8 +1132,11 @@ impl App {
             } else if n == 1 {
                 "已收到首条读数，等待下一次采样".to_owned()
             } else {
-                if span < 60. && self.range == 0 {
-                    format!("已记录 {duration}    ·    点击或拖动曲线回看")
+                if span < RANGES[self.range] as f64 {
+                    format!(
+                        "已记录 {duration}    ·    自动扩展至 {} 分钟    ·    拖动回看",
+                        RANGES[self.range] / 60
+                    )
                 } else {
                     format!("记录跨度 {duration}    ·    点击或拖动曲线回看")
                 }

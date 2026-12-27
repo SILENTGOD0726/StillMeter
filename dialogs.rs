@@ -9,6 +9,7 @@ pub enum Dialog {
     Reopen(Closed, usize),
     About,
     Frames,
+    FramePicker { page: usize, all: bool },
     Sources,
     Breakdown(usize),
     MemoryClean(u8),
@@ -16,6 +17,9 @@ pub enum Dialog {
 }
 impl Dialog {
     pub fn hit(&self, x: i32, y: i32) -> usize {
+        if matches!(self, Self::FramePicker { .. }) {
+            return crate::frames::picker_hit(x, y);
+        }
         if matches!(self, Self::Frames) {
             return crate::frames::hit(x, y);
         }
@@ -55,6 +59,9 @@ impl Dialog {
         let (hover, animation, enabled, updates) =
             (app.hover, app.animation, app.animate, &app.updates);
         c.shade();
+        if let Self::FramePicker { page, all } = self {
+            return crate::frames::draw_picker(c, app, *page, *all);
+        }
         if matches!(self, Self::Frames) {
             return crate::frames::draw(c, app);
         }

@@ -1,6 +1,6 @@
 use crate::{
     canvas::*,
-    identity, memory_tools,
+    memory_tools,
     monitor::*,
     view::{compact, CLOSE, GOLD, JADE, NONE, RAIL},
     App,
@@ -519,8 +519,7 @@ impl App {
         a.scroll.draw(c, self.hover == crate::view::BAR);
     }
 
-    fn sensor_group(&self, group: usize) -> Vec<(&'static str, String)> {
-        let s = self.current_sample();
+    fn sensor_group(&self, group: usize, s: &Sample) -> Vec<(&'static str, String)> {
         let advanced = s.advanced;
         let sensor = |value: f64, unit: &str, precision: usize| {
             if value.is_finite() {
@@ -942,8 +941,9 @@ impl App {
             self.hover == CHANNEL_SOURCE,
             true,
         );
+        let sample = self.current_sample();
         let status = self.sensor_source.as_ref().map_or(
-            match &self.current_sample().channels {
+            match &sample.channels {
                 Ok(_) => "Windows 负载与性能  ·  已接入 Afterburner  ·  点击处理器查看详情",
                 Err(_) if !active => {
                     "基础监控由 Windows 提供，外部传感器可选。点处理器查看各项负载。"
@@ -961,7 +961,6 @@ impl App {
             self.hover == DOCK,
             true,
         );
-        let sample = self.current_sample();
         for (i, name) in GROUPS.iter().chain(["内存分页"].iter()).enumerate() {
             let x = 271. + 231. * (i % 3) as f32;
             let y = 173. + 147. * (i / 3) as f32;
@@ -977,7 +976,7 @@ impl App {
                     true,
                 );
             }
-            let mut rows = self.sensor_group(i);
+            let mut rows = self.sensor_group(i, &sample);
             if i == 3 {
                 rows.push(("合计", compact(2, sample.read + sample.write)));
                 rows.push((
@@ -1103,97 +1102,99 @@ impl App {
     }
 
     pub fn draw_dock(&self, c: &Canvas) {
-        c.rect(
-            0.,
-            0.,
-            DOCK_WIDTH as f32,
-            self.dock_config.height() as f32,
-            0.,
-            RAIL,
-        );
-        identity::mark(c, 18., 23., 0.72, GOLD);
-        c.text(53., 30., 118., 17., true, WHITE, "StillMeter", 0);
+        let sample = self.current_sample();
+        let bg = 0xeff4f5;
+        let bottom = self.dock_config.height() as f32;
+        c.rect(0., 0., DOCK_WIDTH as f32, bottom, 0., bg);
+        c.logo(15., 12., 32.);
+        c.text(55., 28., 118., 17., true, INK, "StillMeter", 0);
         c.rect(
             174.,
             12.,
             91.,
             32.,
-            9.,
-            crate::view::tint(0x235349, 0x397466, self.heat(DOCK)),
+            10.,
+            crate::view::tint(0xddece8, 0xc4e0d9, self.heat(DOCK)),
         );
-        if self.heat(CLOSE) > 0. {
-            c.rect(
-                267.,
-                12.,
-                37.,
-                32.,
-                7.,
-                crate::view::tint(RAIL, 0x823e33, self.heat(CLOSE)),
-            );
-        }
-        c.center(174., 28., 91., 13., JADE, "返回主窗  ↗");
-        c.center(267., 28., 37., 18., WHITE, "×");
+        c.center(174., 28., 91., 13., BLUE, "返回主窗  ↗");
+        c.center(
+            267.,
+            28.,
+            37.,
+            19.,
+            crate::view::tint(MUTE, 0xb63c30, self.heat(CLOSE)),
+            "×",
+        );
         let mut y = 57.;
         for (i, name) in GROUPS.iter().enumerate() {
             if self.dock_config.groups & (1 << i) == 0 {
                 continue;
             }
-            let mut rows = self.sensor_group(i);
-            if i == 2 && !self.monitor.enabled() {
+            let mut rows = self.sensor_group(i, &sample);
+            let enabled = i != 2 || self.monitor.enabled();
+            if !enabled {
                 rows[0] = ("监控未开启", "返回主窗开启".into());
             }
-            let height = 32. + rows.len() as f32 * 22.;
-            c.rect(13., y, 280., height, 10., 0x194a3e);
-            c.text(26., y + 17., 249., 14., true, GOLD, name, 0);
+            let height = if i < 3 { 120. } else { 76. };
             let metric = [0, 1, 4, 2, 3][i];
-            let values: Vec<_> = self
-                .data
-                .iter()
-                .rev()
-                .take(45)
-                .take_while(|s| !s.gap && s.value(metric).is_finite())
-                .map(|s| s.value(metric))
-                .collect();
-            let peak = if metric == 2 || metric == 3 {
-                values.iter().copied().fold(1., f64::max)
-            } else {
-                100.
-            };
-            let trace: Vec<_> = values
-                .iter()
-                .enumerate()
-                .map(|(j, v)| {
-                    (
-                        273. - j as f32 * 2.6,
-                        y + 24. - (v / peak).clamp(0., 1.) as f32 * 15.,
-                    )
-                })
-                .collect();
-            c.plot(&trace, 1.5, JADE, None);
-            pair_rows(c, 26., y + 40., 248., 22., &rows, true);
+            let color = if enabled { PALETTE[metric] } else { MUTE };
+            c.rect(12., y, 282., height, 12., WHITE);
+            c.dot(28., y + 18., 3.2, color);
+            c.text(39., y + 18., 107., 14., true, INK, name, 0);
+            if enabled {
+                let mut path = [(0., 0.); 45];
+                let mut len = 0;
+                let mut peak = if matches!(metric, 2 | 3) { 1f64 } else { 100. };
+                for item in self.data.iter().rev().take(45) {
+                    let v = item.value(metric);
+                    if item.gap || !v.is_finite() {
+                        break;
+                    }
+                    peak = peak.max(v);
+                    path[len] = (277. - len as f32 * 2.4, v as f32);
+                    len += 1;
+                }
+                for p in &mut path[..len] {
+                    p.1 = y + 26. - p.1 / peak as f32 * 16.;
+                }
+                c.plot(&path[..len], 1.55, color, None);
+            }
+            pair_rows(c, 26., y + 41., 251., 22., &rows, false);
             y += height + 6.;
         }
         pill(
             c,
-            [15., y, 275., 31.],
+            [15., bottom - 61., 275., 31.],
             "打开内存管理",
             false,
             self.hover == DOCK_MEMORY,
             true,
         );
-        y += 31.;
-        c.dot(20., y + 10., 4., if self.paused { GOLD } else { JADE });
+        c.dot(
+            23.,
+            bottom - 15.,
+            3.6,
+            if self.paused { 0xc37a2b } else { BLUE },
+        );
         c.label(
-            33.,
-            y + 10.,
-            247.,
-            11.,
-            0xbdd1c6,
+            34.,
+            bottom - 15.,
+            135.,
+            12.,
+            MUTE,
             if self.paused {
                 "已暂停"
             } else {
-                "正在监控"
+                "监控中"
             },
+        );
+        c.right(
+            170.,
+            bottom - 15.,
+            112.,
+            12.,
+            MUTE,
+            &crate::sampling::display(self.interval),
         );
     }
 }

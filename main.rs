@@ -286,7 +286,15 @@ impl App {
             return self.drawer_hit(x as f32, y as f32);
         }
         if let Some(d) = &self.dialog {
-            return d.hit(x, y);
+            let id = d.hit(x, y);
+            if id == FRAME_CHANGE
+                && (self.frames.active()
+                    || self.frames.requires_selection()
+                    || self.panel.as_ref().and_then(|p| p.selected()).is_none())
+            {
+                return NONE;
+            }
+            return id;
         }
         if self.welcome.is_some() {
             return if (517..=822).contains(&x) && (438..=486).contains(&y) {
@@ -424,7 +432,13 @@ impl App {
     fn overlay_bounds(&self) -> Option<[i32; 4]> {
         if let Some(ref d) = self.dialog {
             Some(
-                if matches!(d, Dialog::Breakdown(_) | Dialog::Frames | Dialog::Sources) {
+                if matches!(
+                    d,
+                    Dialog::Breakdown(_)
+                        | Dialog::Frames
+                        | Dialog::FramePicker { .. }
+                        | Dialog::Sources
+                ) {
                     [154, 66, 692, 508]
                 } else if matches!(d, Dialog::About) {
                     [256, 66, 488, 508]
@@ -1085,6 +1099,23 @@ unsafe fn program_action(hwnd: HWND, id: usize) {
     }
 }
 
+unsafe fn toggle_frames(hwnd: HWND, a: &mut App) {
+    if a.frames.active() {
+        a.frames.stop();
+    } else if let Some(row) = a.panel.as_ref().and_then(|p| p.selected()) {
+        if SetTimer(hwnd, 21, 500, None) == 0 {
+            a.frames = Default::default();
+            a.frames.name = row.name.clone();
+            a.frames.identity = (row.pid, row.born);
+            a.frames.status = "无法启动测量计时器，仍可回看整机负载。";
+        } else {
+            a.frames.start(row);
+            if !a.frames.active() {
+                KillTimer(hwnd, 21);
+            }
+        }
+    }
+}
 unsafe fn action(hwnd: HWND, id: usize) {
     if matches!(
         id,
@@ -1129,26 +1160,94 @@ unsafe fn action(hwnd: HWND, id: usize) {
         .then(|| a.route())
     });
     match id {
-        FRAME_VIEW => app(|a| {
-            a.frames
-                .sync_target(a.panel.as_ref().and_then(|p| p.selected()));
-            a.dialog = Some(Dialog::Frames)
-        }),
-        FRAME_TOGGLE => app(|a| {
-            if a.frames.active() {
-                a.frames.stop();
-            } else if let Some(row) = a.panel.as_ref().and_then(|p| p.selected()) {
-                if SetTimer(hwnd, 21, 500, None) == 0 {
-                    a.frames = Default::default();
-                    a.frames.name = row.name.clone();
-                    a.frames.identity = (row.pid, row.born);
-                    a.frames.status = "无法启动测量计时器，仍可回看整机负载。";
-                } else {
-                    a.frames.start(row);
-                    if !a.frames.active() {
-                        KillTimer(hwnd, 21);
+        FRAME_VIEW | FRAME_CHANGE | FRAME_TOGGLE => {
+            let picker = app(|a| {
+                let selected = a.panel.as_ref().and_then(|p| p.selected());
+                if id == FRAME_VIEW {
+                    a.frames.sync_target(selected);
+                }
+                !a.frames.active()
+                    && (id == FRAME_CHANGE
+                        || (id == FRAME_TOGGLE && a.frames.requires_selection())
+                        || (selected.is_none()
+                            && (id == FRAME_TOGGLE || a.frames.status.is_empty())))
+            });
+            if picker {
+                if app(|a| a.panel.is_none()) {
+                    program_action(hwnd, 30);
+                }
+                app(|a| {
+                    if let Some(p) = a.panel.as_mut() {
+                        if p.closed {
+                            p.closed = false;
+                            p.selection = None;
+                            p.layout();
+                        }
+                        if id != FRAME_VIEW || a.frames.requires_selection() || a.paused || p.error
+                        {
+                            p.request(hwnd);
+                        }
+                        p.query.clear();
+                        p.searching = false;
+                        a.dialog = Some(Dialog::FramePicker {
+                            page: 0,
+                            all: false,
+                        });
+                    }
+                });
+            } else if id == FRAME_VIEW {
+                app(|a| a.dialog = Some(Dialog::Frames));
+            } else if id == FRAME_TOGGLE {
+                app(|a| toggle_frames(hwnd, a));
+            }
+        }
+        PICK_WINDOWS..=PICK_REFRESH
+        | PICK_FIRST..=PICK_LAST
+        | PICK_PREV
+        | PICK_NEXT
+        | PICK_SEARCH
+        | PICK_CLEAR => app(|a| {
+            let Some(Dialog::FramePicker { page, all }) = &mut a.dialog else {
+                return;
+            };
+            let Some(p) = a.panel.as_mut() else { return };
+            p.searching = matches!(id, PICK_SEARCH | PICK_CLEAR);
+            match id {
+                PICK_SEARCH => {}
+                PICK_CLEAR => {
+                    p.query.clear();
+                    *page = 0;
+                }
+                PICK_WINDOWS | PICK_ALL => {
+                    *all = id == PICK_ALL;
+                    *page = 0;
+                }
+                PICK_REFRESH => {
+                    *page = 0;
+                    p.request(hwnd);
+                }
+                PICK_PREV => *page = page.saturating_sub(1),
+                PICK_NEXT => {
+                    if !p.refreshing() && (*page + 1) * PICK_SIZE < p.targets(*all).count() {
+                        *page += 1;
                     }
                 }
+                _ if !p.refreshing() => {
+                    let key = p
+                        .targets(*all)
+                        .nth(*page * PICK_SIZE + id - PICK_FIRST)
+                        .map(|r| (r.pid, r.born));
+                    if let Some(k) = key {
+                        p.selection = Some(k);
+                        if *all && p.apps {
+                            p.apps = false;
+                            p.layout();
+                        }
+                        a.dialog = Some(Dialog::Frames);
+                        toggle_frames(hwnd, a);
+                    }
+                }
+                _ => {}
             }
         }),
         FRAME_PEAK => {
@@ -1211,6 +1310,15 @@ unsafe fn action(hwnd: HWND, id: usize) {
             InvalidateRect(hwnd, null(), 0);
             return;
         }
+        ANIMATION_ON..=ANIMATION_SYSTEM => app(|a| {
+            a.animation = match id {
+                ANIMATION_ON => Some(true),
+                ANIMATION_OFF => Some(false),
+                _ => None,
+            };
+            a.sync_animation();
+            a.persist();
+        }),
         76 => app(|a| a.cycle_animation()),
         SENSOR_TAB | MEMORY_TAB | CLEAN..=CPU_VIEW => tool_action(hwnd, id),
         30..=34 | 40..=50 | 70..=74 | 78..=79 | 10000.. => program_action(hwnd, id),
@@ -1390,7 +1498,11 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
         workers::PROCESSES => {
             app(|a| {
                 if let Some(panel) = a.panel.as_mut() {
-                    panel.receive((a.paused || a.dialog.is_some()) && !panel.needs_initial());
+                    panel.receive(
+                        !matches!(a.dialog, Some(Dialog::FramePicker { .. }))
+                            && (a.paused || a.dialog.is_some())
+                            && !panel.needs_initial(),
+                    );
                 }
             });
             InvalidateRect(hwnd, null(), 0);
@@ -1502,7 +1614,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                     }
                     (
                         a.frames.active(),
-                        matches!(a.dialog, Some(Dialog::Frames)) || a.panel.is_some(),
+                        matches!(a.dialog, Some(Dialog::Frames)) || !a.frames.active(),
                     )
                 });
                 if !running {
@@ -1681,7 +1793,9 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                     if a.interval < 500 && a.refresh.elapsed().as_millis() < 475 {
                         return false;
                     }
-                    motion::next_sample(a);
+                    if !a.tray.active && !a.minimized {
+                        motion::next_sample(a);
+                    }
                     a.refresh = Instant::now();
                     true
                 });
@@ -1775,6 +1889,12 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
         WM_EXITSIZEMOVE => app(|a| a.persist()),
         WM_MOUSEWHEEL => {
             let delta = (wp >> 16) as i16 as f32;
+            if app(|a| matches!(a.dialog, Some(Dialog::FramePicker { .. }))) {
+                if delta != 0. {
+                    action(hwnd, if delta > 0. { PICK_PREV } else { PICK_NEXT });
+                }
+                return 0;
+            }
             let mut lines = 3u32;
             SystemParametersInfoW(
                 SPI_GETWHEELSCROLLLINES,
@@ -1941,11 +2061,29 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             let cursor = match app(|a| a.hover) {
                 GRIP => IDC_SIZENWSE,
                 PLOT => IDC_CROSS,
+                PICK_SEARCH => IDC_IBEAM,
                 NONE => IDC_ARROW,
                 _ => IDC_HAND,
             };
             SetCursor(LoadCursorW(null_mut(), cursor));
             return 1;
+        }
+        WM_CHAR => {
+            let changed = app(|a| {
+                if let (Some(Dialog::FramePicker { page, .. }), Some(p), Some(ch)) =
+                    (&mut a.dialog, &mut a.panel, char::from_u32(wp as u32))
+                {
+                    if p.type_filter(ch) {
+                        *page = 0;
+                        return true;
+                    }
+                }
+                false
+            });
+            if changed {
+                InvalidateRect(hwnd, null(), 0);
+            }
+            return 0;
         }
         WM_KEYDOWN => {
             let key = wp as u16;

@@ -45,7 +45,11 @@ impl Prefs {
                     .clamp(crate::view::DRAWER_H, 16384) as f32,
             ),
             auto_update: value("check_updates") != Some("false"),
-            animation: value("animation").and_then(|v| v.parse().ok()),
+            animation: match value("animation") {
+                None | Some("true") => Some(true),
+                Some("false") => Some(false),
+                _ => None,
+            },
             location: num("x")
                 .zip(num("y"))
                 .filter(|(x, y)| x.unsigned_abs() < 100000 && y.unsigned_abs() < 100000),
@@ -108,6 +112,8 @@ impl Prefs {
         .unwrap();
         if let Some(enabled) = a.animation {
             writeln!(text, "animation={enabled}").unwrap();
+        } else {
+            writeln!(text, "animation=system").unwrap();
         }
         writeln!(text, "check_updates={}", a.updates.automatic).unwrap();
         let cfg = a.cleaner.options;
@@ -135,7 +141,9 @@ fn corrupt_settings() {
         (1350., 720.)
     );
     let defaults = Prefs::parse("");
-    assert_eq!(defaults.animation, None);
+    assert_eq!(defaults.animation, Some(true));
+    assert_eq!(Prefs::parse("animation=system").animation, None);
+    assert_eq!(Prefs::parse("welcomed=true").animation, Some(true));
     assert!(defaults.auto_update);
     assert!(!Prefs::parse("check_updates=false").auto_update);
     assert_eq!(Prefs::parse("animation=true").animation, Some(true));
