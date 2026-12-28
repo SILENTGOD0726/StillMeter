@@ -49,7 +49,7 @@ GPU 关闭、仅使用 Windows 引擎、NVML 设备数量不明确或负载无�
 
 「定位峰值」只考虑时间范围内有效的采样。并列时选最近一次，磁盘按读取与写入之和计算，网络按接收与发送之和计算。断点两侧不插值。历史容量为 3,600 条，所选记录被覆盖后退出回看。时间轴显示的是记录跨度，其中可能存在暂停或休眠造成的空白。
 
-## 3.1.0 预览版
+## 3.1.0 新增数据
 
 - GPU 使用 Windows 计数器时，以同一次查询中最繁忙引擎的 LUID 和物理设备编号匹配 GPU Adapter Memory。win_gpu_dedicated_bytes、win_gpu_shared_bytes 分别为 Dedicated Usage 和 Shared Usage，单位为字节。两列互相独立，读不到对应适配器时留空，零按零导出。设备标识仅用于内存中匹配，不写入 CSV。最繁忙引擎可能随采样切换。旧版 vram_used_bytes 和 vram_total_bytes 仍专用于 NVML。
 - 逻辑处理器分项读数连续缺失约 30 秒后，在下一次采样尝试重建 Windows 查询。新查询先建立差分基线，CPU 总负载继续使用 GetSystemTimes。

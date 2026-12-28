@@ -17,7 +17,7 @@ if($blob.Contains('NtSetSystemInformation') -or $blob.Contains('SetSystemFileCac
 $p=Start-Process -WindowStyle Hidden -FilePath $exe -ArgumentList '--temporary --system-memory-cleanup=invalid --duration=2' -PassThru -Wait
 if($p.ExitCode -ne 87){throw 'Legacy argument not rejected'}
 "obsolete argument exit=$($p.ExitCode)"
-foreach($interval in 1000,100){
+foreach($interval in 1000,250,100){
  $p=Start-Process -WindowStyle Hidden -FilePath $exe -ArgumentList "--temporary --duration=32 --interval-ms=$interval" -PassThru
  Start-Sleep -Seconds 5
  $p.Refresh()

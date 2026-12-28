@@ -174,6 +174,14 @@ mod tests {
         let r = latest(&data).unwrap();
         assert_eq!(r.number, [3, 0, 10]);
         assert_eq!(r.label, "v3.0.10 预览版");
+        let mut stable = fixture("3.1.0");
+        stable["prerelease"] = json!(false);
+        let release = latest(&json!([fixture("3.0.3"), stable])).unwrap();
+        assert_eq!(release.label, "v3.1.0");
+        assert_eq!(
+            release.url,
+            format!("{HOME}/releases/download/v3.1.0/StillMeter-3.1.0-Setup.exe")
+        );
         c.apply(installer(&fixture("99.0.1")));
         assert!(c.status().contains("发现新版本"));
         c.apply(None);

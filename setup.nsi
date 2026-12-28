@@ -65,7 +65,7 @@ SectionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
     !insertmacro MUI_DESCRIPTION_TEXT ${Main} "安装到当前用户的本地应用目录，无需管理员权限。"
-    !insertmacro MUI_DESCRIPTION_TEXT ${Desktop} "在桌面创建开发版快捷方式。"
+    !insertmacro MUI_DESCRIPTION_TEXT ${Desktop} "在桌面创建 StillMeter 快捷方式。"
     !insertmacro MUI_DESCRIPTION_TEXT ${StartMenu} "从 Windows 开始菜单搜索并启动 StillMeter。"
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 

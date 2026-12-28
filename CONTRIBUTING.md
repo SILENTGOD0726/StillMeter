@@ -23,7 +23,7 @@ cargo build --release --locked
 
 ## 测试与打包
 
-本地预览版的目录和用户首选项与 1.x 和 2.x 隔离。先执行 cargo fmt --check 和 cargo test --locked --offline。若改动依赖，在已缓存对应 crate 的环境运行 python qa/notices.py 更新 Windows x64 GNU 的依赖清单和许可文本。重建图标需 Pillow 与 PyMuPDF，源文件与边界见 assets/PROVENANCE.md。程序运行本身不需要 Python。打包后运行 qa/verify-dev.ps1 从便携包校验版本、SHA-256、旧参数拒绝和短时间启动退出。
+3.x 版本的安装目录和用户首选项与 1.x 和 2.x 隔离。先执行 cargo fmt --check 和 cargo test --locked --offline。若改动依赖，在已缓存对应 crate 的环境运行 python qa/notices.py 更新 Windows x64 GNU 的依赖清单和许可文本。重建图标需 Pillow 与 PyMuPDF，源文件与边界见 assets/PROVENANCE.md。程序运行本身不需要 Python。打包后运行 qa/verify-dev.ps1 从便携包校验版本、SHA-256、旧参数拒绝和短时间启动退出。
 
 
 ```powershell
@@ -78,7 +78,7 @@ cargo test --locked limited_token_reports_privilege_failure -- --ignored --nocap
 | `cpu_channels.rs` | 只读 MAHM v2 通道与快照检查 |
 | `tray.rs` | 托盘菜单和内存数字图标 |
 | `hardware.rs`、`ram_specs.rs` | 固件注册信息、Windows 拓扑、SetupAPI、专用显存、系统版本和 SMBIOS 内存配置 |
-| `system_cleanup.rs` | 旧协议，仅在测试构建中编译。开发版拒绝旧命令行开关 |
+| `system_cleanup.rs` | 旧协议，仅在测试构建中编译。主程序拒绝旧命令行开关 |
 | `memory_tools.rs` | 内存状态、工作集回收、自动清理策略和页列表采样 |
 | `sensors.rs`、`tools_view.rs` | 本机传感器读取、内存管理页与侧边浮窗 |
 | processes.rs | x64 进程快照、实时列表和回看排行、PID 与创建时间复核、请求关闭与重开 |
@@ -90,7 +90,7 @@ cargo test --locked limited_token_reports_privilege_failure -- --ignored --nocap
 
 进程快照依赖 Windows x64 记录布局。更新系统版本或依赖后，请核对计数和字段偏移。提交代码即表示你有权按本仓库的 MIT 条款贡献该代码。美术不在此授权范围内。
 
-## 预览版本地验证
+## 本地验证
 
 预览构建运行 `.\package.ps1`。签名构建显式传入 `-RequireSignature -SigningThumbprint <证书指纹>`，使用当前用户证书库与 Windows SDK 的 SignTool。先签主程序，再构建和签安装包。两者均验证时间戳、信任状态和签名证书，最后计算校验值。签名服务和时间戳服务需要联网。勿提交私钥。
 

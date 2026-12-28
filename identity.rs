@@ -100,16 +100,16 @@ pub fn welcome(c: &Canvas, p: &Portrait, hover: usize) {
         318.,
         14.,
         0x9dd7c8,
-        concat!(env!("CARGO_PKG_VERSION"), "  预览版"),
+        concat!("v", env!("CARGO_PKG_VERSION"), "  ·  Windows x64"),
     );
     c.text(515., 161., 330., 25., true, INK, "查看这台电脑的负载", 0);
     for (i, (title, detail)) in [
         (
             "基础监控在本机运行",
-            "点击「程序占用」查看进程，点击状态查看来源。",
+            "点击「读数来源」查看每项数据的来源与状态。",
         ),
         (
-            "点击「逻辑处理器」查看各核心负载",
+            "点击「最忙逻辑处理器」查看分项负载",
             "GPU 默认开启，可能增加独显功耗。",
         ),
         ("随时暂停或退出", "点底栏可暂停采样、保存截图或导出日志。"),
